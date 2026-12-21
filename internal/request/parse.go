@@ -1,0 +1,364 @@
+// Package request reads the parts of a request the WAF looks at, without
+// changing what the app receives.
+package request
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxFields    = 512
+	maxDepth     = 64
+	maxPartBytes = 64 << 10
+	maxTokens    = 20_000 // in a JSON body
+)
+
+// Field is one value from a request. It lives only in memory.
+type Field struct {
+	Loc   string // path, query, form, json, file or filename
+	Name  string // shaped, see KeyShape
+	Value string // for a file, its content type
+	Size  int64  // for a file
+}
+
+type Parsed struct {
+	Route       string
+	Fields      []Field
+	Ambiguities []string // things an app and a WAF could read differently
+	Prefix      []byte   // the inspected start of the body
+	OddNames    []string // field names whose text the shape hides
+	Err         error    // why the body couldn't be read, if it couldn't
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }
+
+func (p *Parsed) flag(s string) {
+	if !slices.Contains(p.Ambiguities, s) {
+		p.Ambiguities = append(p.Ambiguities, s)
+	}
+}
+
+// named shapes a field name, keeping the original aside when it is unusual, as
+// attacks can hide in names too.
+func (p *Parsed) named(raw string) string {
+	s := KeyShape(raw)
+	if strings.Contains(s, "{text}") && len(p.OddNames) < 32 {
+		p.OddNames = append(p.OddNames, raw)
+	}
+	return s
+}
+
+func (p *Parsed) add(f Field) bool {
+	if len(p.Fields) >= maxFields {
+		p.flag("too_many_fields")
+		return false
+	}
+	p.Fields = append(p.Fields, f)
+	return true
+}
+
+// Parse reads at most limit bytes of the body and puts them back, so r.Body
+// still yields every original byte. With limit 0 it leaves the body alone.
+func Parse(r *http.Request, limit int64) *Parsed {
+	p := &Parsed{}
+	var vars []Field
+	p.Route, vars = shapePath(r.URL.Path)
+	for _, f := range vars {
+		p.add(f)
+		p.checkText(f.Value)
+	}
+	p.pairs(r.URL.RawQuery, "query", "bad_query")
+	p.body(r, limit)
+	return p
+}
+
+var reEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+func (p *Parsed) checkText(v string) {
+	if !utf8.ValidString(v) {
+		p.flag("bad_utf8")
+	}
+	if strings.Contains(v, "%") && reEscape.MatchString(v) {
+		p.flag("double_encoded")
+	}
+}
+
+func (p *Parsed) pairs(raw, loc, bad string) {
+	seen := map[string]bool{}
+	for raw != "" {
+		var kv string
+		kv, raw, _ = strings.Cut(raw, "&")
+		if kv == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(kv, "=")
+		key, err1 := url.QueryUnescape(k)
+		val, err2 := url.QueryUnescape(v)
+		if err1 != nil || err2 != nil {
+			p.flag(bad)
+			if err1 != nil {
+				key = k
+			}
+			if err2 != nil {
+				val = v
+			}
+		} else {
+			p.checkText(key)
+			p.checkText(val)
+		}
+		if seen[key] && !strings.HasSuffix(key, "[]") {
+			p.flag("dup_param")
+		}
+		seen[key] = true
+		if !p.add(Field{Loc: loc, Name: p.named(key), Value: val}) {
+			return
+		}
+	}
+}
+
+type replayBody struct {
+	io.Reader
+	io.Closer
+}
+
+func (p *Parsed) body(r *http.Request, limit int64) {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+		return
+	}
+	if limit <= 0 {
+		p.flag("unread_body")
+		return
+	}
+	ct, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		ct = ""
+	}
+	isJSON := ct == "application/json" || strings.HasSuffix(ct, "+json")
+	isForm := ct == "application/x-www-form-urlencoded"
+	isMulti := ct == "multipart/form-data"
+	if !isJSON && !isForm && !isMulti && r.ContentLength < 0 {
+		// A stream of a type we don't read. Waiting for it could hang the
+		// request, because the app may answer before the client finishes.
+		p.flag("unread_stream")
+		return
+	}
+
+	orig := r.Body
+	buf, err := io.ReadAll(io.LimitReader(orig, limit+1))
+	rest := io.Reader(orig)
+	if err != nil {
+		p.Err = err
+		rest = errReader{err}
+	}
+	r.Body = replayBody{io.MultiReader(bytes.NewReader(buf), rest), orig}
+
+	cut := int64(len(buf)) > limit
+	if cut {
+		p.flag("oversize")
+		buf = buf[:limit]
+	}
+	p.Prefix = buf
+	if len(buf) == 0 {
+		return
+	}
+	if enc := r.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		p.flag("encoded_body")
+		return
+	}
+	switch {
+	case isJSON:
+		p.json(buf, cut)
+	case isForm:
+		if cut {
+			// The last pair may be incomplete.
+			if i := bytes.LastIndexByte(buf, '&'); i >= 0 {
+				buf = buf[:i]
+			}
+		}
+		p.pairs(string(buf), "form", "bad_form")
+	case isMulti:
+		p.multipart(buf, params["boundary"], cut)
+	default:
+		if t := bytes.TrimLeft(buf, " \t\r\n\ufeff"); len(t) > 0 && (t[0] == '{' || t[0] == '[') && json.Valid(t) {
+			p.flag("type_mismatch")
+			p.json(t, cut)
+		}
+	}
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+type level struct {
+	name   string // path to this container
+	object bool
+	keys   map[string]bool
+	key    string // pending key, when object
+	hasKey bool
+}
+
+// json walks the document token by token. Objects inside arrays share a name,
+// so items[0].qty and items[1].qty are both items[].qty.
+func (p *Parsed) json(b []byte, cut bool) {
+	if !cut && !utf8.Valid(b) {
+		p.flag("bad_utf8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var stack []*level
+	bad := func() {
+		if !cut {
+			p.flag("bad_json")
+		}
+	}
+	short := func(s string) string {
+		if len(s) > maxPath {
+			return "{deep}"
+		}
+		return s
+	}
+	childName := func() string {
+		if len(stack) == 0 {
+			return ""
+		}
+		top := stack[len(stack)-1]
+		if !top.object {
+			return short(top.name + "[]")
+		}
+		if top.name == "" {
+			return p.named(top.key)
+		}
+		return short(top.name + "." + p.named(top.key))
+	}
+	done := false
+	for n := 0; ; n++ {
+		if n > maxTokens {
+			p.flag("too_many_fields")
+			return
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			if !errors.Is(err, io.EOF) || !done {
+				bad()
+			}
+			return
+		}
+		if done {
+			bad() // a second document after the first
+			return
+		}
+		var top *level
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		if d, ok := tok.(json.Delim); ok && (d == '}' || d == ']') {
+			stack = stack[:len(stack)-1]
+			done = len(stack) == 0
+			continue
+		}
+		if top != nil && top.object && !top.hasKey {
+			top.key, _ = tok.(string)
+			top.hasKey = true
+			if top.keys[top.key] {
+				p.flag("dup_json_key")
+			}
+			top.keys[top.key] = true
+			continue
+		}
+		name := childName()
+		if top != nil {
+			top.hasKey = false
+		}
+		var val string
+		switch v := tok.(type) {
+		case json.Delim:
+			if len(stack) >= maxDepth {
+				p.flag("bad_json")
+				return
+			}
+			stack = append(stack, &level{name: name, object: v == '{', keys: map[string]bool{}})
+			continue
+		case string:
+			val = v
+			p.checkText(v)
+		case json.Number:
+			val = v.String()
+		case bool:
+			val = strconv.FormatBool(v)
+		}
+		done = len(stack) == 0
+		if !p.add(Field{Loc: "json", Name: name, Value: val}) {
+			return
+		}
+	}
+}
+
+func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
+	bad := func() {
+		if !cut {
+			p.flag("bad_multipart")
+		}
+	}
+	if boundary == "" {
+		p.flag("bad_multipart")
+		return
+	}
+	mr := multipart.NewReader(bytes.NewReader(b), boundary)
+	seen := map[string]bool{}
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			return
+		}
+		if err != nil {
+			bad()
+			return
+		}
+		key := part.FormName()
+		if seen[key] && !strings.HasSuffix(key, "[]") {
+			p.flag("dup_param")
+		}
+		seen[key] = true
+		_, disp, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		if raw, isFile := disp["filename"]; isFile {
+			n, err := io.Copy(io.Discard, part)
+			ct, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+			if !p.add(Field{Loc: "file", Name: p.named(key), Value: ct, Size: n}) ||
+				!p.add(Field{Loc: "filename", Name: p.named(key), Value: raw}) {
+				return
+			}
+			p.checkText(raw)
+			if path.Base(raw) != raw {
+				p.flag("path_in_filename")
+			}
+			if err != nil {
+				bad()
+				return
+			}
+			continue
+		}
+		val, err := io.ReadAll(io.LimitReader(part, maxPartBytes))
+		p.checkText(string(val))
+		if !p.add(Field{Loc: "form", Name: p.named(key), Value: string(val)}) {
+			return
+		}
+		if err != nil {
+			bad()
+			return
+		}
+	}
+}

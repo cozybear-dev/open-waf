@@ -1,0 +1,143 @@
+// Package config reads openwaf.yaml.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Listen          string      `yaml:"listen"`
+	Upstream        string      `yaml:"upstream"`
+	DataDir         string      `yaml:"data_dir"`
+	TLS             TLS         `yaml:"tls"`
+	TrustedProxies  []string    `yaml:"trusted_proxies"`
+	TrustedSources  []string    `yaml:"trusted_sources"`
+	OpenAPI         string      `yaml:"openapi"`
+	IdentityHeader  string      `yaml:"identity_header"`
+	LoginFailure    string      `yaml:"login_failure"`
+	OnError         string      `yaml:"on_error"`
+	MaxInspectBytes int64       `yaml:"max_inspect_bytes"`
+	EventsMaxMB     int64       `yaml:"events_max_mb"`
+	Backstop        Backstop    `yaml:"backstop"`
+	Honeytokens     Honeytokens `yaml:"honeytokens"`
+	Tuner           Tuner       `yaml:"tuner"`
+	Webhook         string      `yaml:"webhook"`
+
+	upstream *url.URL
+	proxies  []netip.Prefix
+}
+
+type TLS struct {
+	Cert string `yaml:"cert"`
+	Key  string `yaml:"key"`
+}
+
+// Backstop controls the OWASP rules. In "shadow" matches are only recorded; in
+// "score" they raise suspicion about the client.
+type Backstop struct {
+	Mode string `yaml:"mode"`
+}
+
+type Honeytokens struct {
+	InjectHTML bool `yaml:"inject_html"`
+	Cookie     bool `yaml:"cookie"`
+}
+
+// Tuner settings are accepted now and take effect once the tuner exists.
+type Tuner struct {
+	AI               string  `yaml:"ai"`
+	Model            string  `yaml:"model"`
+	MonthlyBudgetUSD float64 `yaml:"monthly_budget_usd"`
+	RawSamples       string  `yaml:"raw_samples"`
+}
+
+func Default() *Config {
+	return &Config{
+		Listen:          ":8080",
+		DataDir:         "/var/lib/openwaf",
+		OnError:         "open",
+		MaxInspectBytes: 1 << 20,
+		EventsMaxMB:     2048,
+		Backstop:        Backstop{Mode: "shadow"},
+		Honeytokens:     Honeytokens{InjectHTML: true, Cookie: true},
+		Tuner:           Tuner{AI: "claude", Model: "claude-opus-5-6", MonthlyBudgetUSD: 20, RawSamples: "attackers"},
+	}
+}
+
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	c := Default()
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// Validate checks the settings and prepares the parsed forms. Call it after
+// building a Config by hand.
+func (c *Config) Validate() error {
+	u, err := url.Parse(c.Upstream)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("upstream: %q must look like http://host:port", c.Upstream)
+	}
+	c.upstream = u
+	c.proxies = nil
+	for _, s := range c.TrustedProxies {
+		p, err := parsePrefix(s)
+		if err != nil {
+			return fmt.Errorf("trusted_proxies: %q is not an address or range", s)
+		}
+		c.proxies = append(c.proxies, p)
+	}
+	if c.OnError != "open" && c.OnError != "closed" {
+		return fmt.Errorf("on_error: %q must be open or closed", c.OnError)
+	}
+	if c.Backstop.Mode != "shadow" && c.Backstop.Mode != "score" {
+		return fmt.Errorf("backstop.mode: %q must be shadow or score", c.Backstop.Mode)
+	}
+	if (c.TLS.Cert == "") != (c.TLS.Key == "") {
+		return errors.New("tls: set both cert and key, or neither")
+	}
+	if c.MaxInspectBytes < 1024 {
+		return errors.New("max_inspect_bytes: must be at least 1024")
+	}
+	if c.EventsMaxMB < 16 {
+		return errors.New("events_max_mb: must be at least 16")
+	}
+	if c.DataDir == "" {
+		return errors.New("data_dir: must be set")
+	}
+	return nil
+}
+
+func parsePrefix(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		return p.Masked(), err
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+func (c *Config) UpstreamURL() *url.URL         { return c.upstream }
+func (c *Config) ProxyPrefixes() []netip.Prefix { return c.proxies }

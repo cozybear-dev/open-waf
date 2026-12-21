@@ -1,0 +1,29 @@
+# Copy to openwaf.yaml. Only upstream is required.
+# Your app. For one running directly on this machine, use its port here. For one
+# in another container, put both on the same Docker network and use its name.
+upstream: "http://host.docker.internal:3000"
+listen: ":8080"
+data_dir: "/var/lib/openwaf"
+
+# Addresses of load balancers in front of openwaf. Without this, everyone
+# behind a load balancer looks like one visitor.
+trusted_proxies: []
+
+# Serve HTTPS directly. Leave out when a load balancer does it.
+# tls: { cert: "/etc/openwaf/cert.pem", key: "/etc/openwaf/key.pem" }
+
+# A header that identifies API clients which don't keep cookies.
+identity_header: ""
+
+# If a check fails inside openwaf: "open" lets the request through, "closed" refuses it.
+on_error: open
+
+# The OWASP attack rules. "shadow" records matches. "score" also raises
+# suspicion, up to refusing requests that match while a client is suspect.
+backstop: { mode: shadow }
+
+# Disk space for event logs. The oldest go first.
+events_max_mb: 2048
+
+honeytokens:
+  cookie: true                   # a bait cookie that only a tamperer would change

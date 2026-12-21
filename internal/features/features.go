@@ -1,0 +1,313 @@
+// Package features turns a request value into a small description of its shape.
+// Policy rules are written against these descriptions, and they are all the
+// event log keeps, so past traffic can be replayed without storing the values.
+package features
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+type Type string
+
+const (
+	Empty   Type = "empty"
+	Bool    Type = "bool"
+	Int     Type = "int"
+	Decimal Type = "decimal"
+	UUID    Type = "uuid"
+	Date    Type = "date"
+	Email   Type = "email"
+	URL     Type = "url"
+	Token   Type = "token"
+	Word    Type = "word"
+	Text    Type = "text"
+	Secret  Type = "secret"
+)
+
+// Classes is a set of character groups.
+type Classes uint32
+
+const (
+	Lower Classes = 1 << iota
+	Upper
+	Digit
+	Space
+	Newline
+	Letter // letters outside ASCII
+	Dot
+	Dash
+	Underscore
+	Sentence // , ! ?
+	Quote    // ' " `
+	Angle    // < >
+	Paren
+	Brace // { } [ ]
+	Slash
+	Backslash
+	Semicolon
+	Colon
+	Equals
+	Pipe // | &
+	Dollar
+	Percent
+	Hash
+	At
+	Plus // + * ~ ^
+	Control
+	Other
+)
+
+// risky holds the groups attacks are usually built from. Square brackets share
+// a group with braces but are not risky on their own; see classify.
+const risky = Quote | Angle | Backslash | Semicolon | Pipe | Dollar | Percent | Control
+
+type Features struct {
+	Type    Type    `json:"t"`
+	Len     int     `json:"l,omitempty"`
+	Classes Classes `json:"c,omitempty"`
+	Digits  int     `json:"d,omitempty"`
+	Neg     bool    `json:"n,omitempty"`
+	Hash    string  `json:"h,omitempty"`
+	Risky   bool    `json:"r,omitempty"`
+}
+
+type Extractor struct{ key []byte }
+
+func New(key []byte) *Extractor { return &Extractor{key: key} }
+
+func (e *Extractor) Extract(name, value string) Features {
+	if secretName(name) {
+		return Features{Type: Secret}
+	}
+	if value == "" {
+		return Features{Type: Empty}
+	}
+	f := Features{Len: utf8.RuneCountInString(value), Hash: e.hash(name, value)}
+	f.Type, f.Classes, f.Risky = Classify(value)
+	if f.Type == Int || f.Type == Decimal {
+		f.Neg = value[0] == '-'
+		for i := 0; i < len(value) && value[i] != '.'; i++ {
+			if value[i] != '-' {
+				f.Digits++
+			}
+		}
+	}
+	return f
+}
+
+func (e *Extractor) hash(name, value string) string {
+	m := hmac.New(sha256.New, e.key)
+	m.Write([]byte(name))
+	m.Write([]byte{0})
+	m.Write([]byte(value))
+	return hex.EncodeToString(m.Sum(nil)[:8])
+}
+
+// Classify describes a value without naming or hashing it.
+func Classify(value string) (Type, Classes, bool) {
+	if value == "" {
+		return Empty, 0, false
+	}
+	c, isRisky := classify(value)
+	return detect(value, isRisky), c, isRisky
+}
+
+// RiskyByte reports whether an ASCII byte belongs to a risky group. Bytes
+// outside ASCII count too, since some fold to risky characters.
+func RiskyByte(b byte) bool {
+	switch b {
+	case '\'', '"', '`', '<', '>', '\\', ';', '|', '&', '$', '%', '{', '}', 0x7F:
+		return true
+	case '\t', '\n', '\r':
+		return false
+	}
+	return b < 0x20 || b == 0xEF // full-width forms start with EF
+}
+
+func classify(s string) (c Classes, isRisky bool) {
+	for _, r := range s {
+		// Full-width forms are often folded to ASCII behind the WAF.
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		switch {
+		case r >= 'a' && r <= 'z':
+			c |= Lower
+		case r >= 'A' && r <= 'Z':
+			c |= Upper
+		case r >= '0' && r <= '9':
+			c |= Digit
+		case r == ' ', r == '\t':
+			c |= Space
+		case r == '\n', r == '\r':
+			c |= Newline
+		case r < 0x20, r == 0x7F, r == utf8.RuneError:
+			c |= Control
+		case r > 0x7F && (unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)):
+			c |= Letter
+		default:
+			switch r {
+			case '.':
+				c |= Dot
+			case '-':
+				c |= Dash
+			case '_':
+				c |= Underscore
+			case ',', '!', '?':
+				c |= Sentence
+			case '\'', '"', '`':
+				c |= Quote
+			case '<', '>':
+				c |= Angle
+			case '(', ')':
+				c |= Paren
+			case '{', '}':
+				c |= Brace
+				isRisky = true
+			case '[', ']':
+				c |= Brace
+			case '/':
+				c |= Slash
+			case '\\':
+				c |= Backslash
+			case ';':
+				c |= Semicolon
+			case ':':
+				c |= Colon
+			case '=':
+				c |= Equals
+			case '|', '&':
+				c |= Pipe
+			case '$':
+				c |= Dollar
+			case '%':
+				c |= Percent
+			case '#':
+				c |= Hash
+			case '@':
+				c |= At
+			case '+', '*', '~', '^':
+				c |= Plus
+			default:
+				c |= Other
+			}
+		}
+	}
+	isRisky = isRisky || c&risky != 0 ||
+		strings.Contains(s, "../") || strings.Contains(s, "--") || strings.Contains(s, "/*")
+	return c, isRisky
+}
+
+var (
+	reInt     = regexp.MustCompile(`^-?[0-9]{1,40}$`)
+	reDecimal = regexp.MustCompile(`^-?[0-9]{1,40}\.[0-9]{1,40}$`)
+	reUUID    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	reDate    = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)?$`)
+	reEmail   = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$`)
+	reURL     = regexp.MustCompile("^https?://[^\\s<>\"'`{}|\\\\^]+$")
+	reHex     = regexp.MustCompile(`^([0-9a-f]{16,}|[0-9A-F]{16,})$`)
+	reB64     = regexp.MustCompile(`^[A-Za-z0-9_+/=.-]{20,}$`)
+	reWord    = regexp.MustCompile(`^[\p{L}\p{M}\p{N}_.-]{1,64}$`)
+)
+
+func detect(v string, isRisky bool) Type {
+	switch v {
+	case "true", "false", "on", "off":
+		return Bool
+	}
+	switch {
+	case reInt.MatchString(v):
+		return Int
+	case reDecimal.MatchString(v):
+		return Decimal
+	case reUUID.MatchString(v):
+		return UUID
+	case reDate.MatchString(v) && validDay(v[:10]):
+		return Date
+	case reEmail.MatchString(v):
+		return Email
+	case reURL.MatchString(v):
+		return URL
+	case IsToken(v):
+		return Token
+	case !isRisky && reWord.MatchString(v):
+		return Word
+	}
+	return Text
+}
+
+func validDay(s string) bool { _, err := time.Parse("2006-01-02", s); return err == nil }
+
+// IsUUID and IsToken recognise machine-made identifiers.
+func IsUUID(v string) bool { return reUUID.MatchString(v) }
+
+func IsToken(v string) bool {
+	if reHex.MatchString(v) {
+		return strings.ContainsAny(v, "0123456789")
+	}
+	if !reB64.MatchString(v) {
+		return false
+	}
+	c, _ := classify(v)
+	const mixed = Lower | Upper | Digit
+	return c&mixed == mixed
+}
+
+var secretWords = map[string]bool{
+	"pass": true, "password": true, "passwd": true, "pwd": true, "passphrase": true, "passcode": true,
+	"secret": true, "token": true, "apikey": true, "otp": true, "pin": true, "cvv": true, "cvc": true,
+	"ssn": true, "iban": true, "card": true, "cardnumber": true, "creditcard": true, "credential": true,
+	"credentials": true, "session": true, "sessionid": true, "csrf": true, "auth": true, "authorization": true,
+}
+
+// secretName reports whether a field's name suggests its value should never be
+// described, not even by length.
+func secretName(name string) bool {
+	low := strings.ToLower(name)
+	for _, s := range []string{"password", "passwd", "secret", "apikey"} {
+		if strings.Contains(low, s) {
+			return true
+		}
+	}
+	words := splitName(name)
+	for i, w := range words {
+		if secretWords[w] || (i > 0 && secretWords[words[i-1]+w]) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitName breaks user[newPassword], new_password and newPassword into words.
+func splitName(name string) []string {
+	var words []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			words = append(words, strings.ToLower(cur.String()))
+			cur.Reset()
+		}
+	}
+	prevLower := false
+	for _, r := range name {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			prevLower = false
+			continue
+		}
+		if unicode.IsUpper(r) && prevLower {
+			flush()
+		}
+		cur.WriteRune(r)
+		prevLower = !unicode.IsUpper(r)
+	}
+	flush()
+	return words
+}

@@ -1,0 +1,69 @@
+package events
+
+import (
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/binary"
+	"regexp"
+	"time"
+
+	"openwaf/internal/features"
+)
+
+// Event is one request. It holds shapes and keyed hashes, never values.
+type Event struct {
+	T       time.Time `json:"t"`
+	Ref     string    `json:"ref"`
+	Client  string    `json:"client"`
+	Addr    string    `json:"addr"`
+	Net     string    `json:"net"`
+	Est     bool      `json:"est,omitempty"` // established
+	Stage   int       `json:"stage,omitempty"`
+	Action  string    `json:"action"` // pass, slow, strict, block, decoy or error
+	Reasons []string  `json:"reasons,omitempty"`
+	Method  string    `json:"method"`
+	Route   string    `json:"route"`
+	CT      string    `json:"ct,omitempty"` // request content type
+	Status  int       `json:"status"`
+	MS      int64     `json:"ms"`
+	Fields  []Field   `json:"fields,omitempty"`
+	Amb     []string  `json:"amb,omitempty"`
+	Rules   []int     `json:"rules,omitempty"` // backstop rules that matched
+	Points  int       `json:"points,omitempty"`
+	Policy  int       `json:"policy"`
+}
+
+type Field struct {
+	Loc  string `json:"in"`
+	Name string `json:"name"`
+	Size int64  `json:"size,omitempty"` // of a file
+	CT   string `json:"ct,omitempty"`   // of a file
+	features.Features
+}
+
+var refCoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+var reRef = regexp.MustCompile(`^OW-[A-Z2-7]{16}$`)
+
+// NewRef makes a reference a visitor can quote. It holds the time, so the
+// event can be found without searching every file.
+func NewRef(now time.Time) string {
+	var b [10]byte
+	var ts [8]byte
+	binary.BigEndian.PutUint64(ts[:], uint64(now.Unix()))
+	copy(b[:5], ts[3:])
+	rand.Read(b[5:])
+	return "OW-" + refCoding.EncodeToString(b[:])
+}
+
+func refTime(ref string) (time.Time, bool) {
+	if !reRef.MatchString(ref) {
+		return time.Time{}, false
+	}
+	b, err := refCoding.DecodeString(ref[3:])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var ts [8]byte
+	copy(ts[3:], b[:5])
+	return time.Unix(int64(binary.BigEndian.Uint64(ts[:])), 0).UTC(), true
+}

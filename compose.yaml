@@ -1,0 +1,18 @@
+# Point "upstream" in openwaf.yaml at your app, then: docker compose up -d
+services:
+  openwaf:
+    build: .
+    # IPv4 only: Docker's default network has no IPv6, and would make all IPv6
+    # visitors look like one. See "Docker" in the README to change this.
+    ports: ["0.0.0.0:8080:8080"]
+    volumes:
+      - ./openwaf.yaml:/etc/openwaf/openwaf.yaml:ro
+      - openwaf-data:/var/lib/openwaf
+    extra_hosts: ["host.docker.internal:host-gateway"] # reaches apps on this machine
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  openwaf-data:

@@ -1,0 +1,78 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func load(t *testing.T, body string) (*Config, error) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "openwaf.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(p)
+}
+
+func TestDefaults(t *testing.T) {
+	c, err := load(t, "upstream: http://localhost:3000\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Listen != ":8080" || c.DataDir != "/var/lib/openwaf" || c.OnError != "open" ||
+		c.Backstop.Mode != "shadow" || c.MaxInspectBytes != 1<<20 || !c.Honeytokens.Cookie || !c.Honeytokens.InjectHTML {
+		t.Fatalf("unexpected defaults: %+v", c)
+	}
+	if c.UpstreamURL().Host != "localhost:3000" {
+		t.Fatalf("upstream host = %q", c.UpstreamURL().Host)
+	}
+}
+
+func TestSpecExampleLoads(t *testing.T) {
+	c, err := load(t, `
+listen: ":8080"
+upstream: "http://localhost:3000"
+data_dir: "/var/lib/openwaf"
+trusted_proxies: ["10.0.0.0/8", "192.0.2.7"]
+trusted_sources: []
+openapi: ""
+identity_header: ""
+login_failure: ""
+honeytokens:
+  inject_html: true
+tuner:
+  ai: claude
+  model: claude-opus-5-6
+  monthly_budget_usd: 20
+  raw_samples: attackers
+webhook: ""
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ProxyPrefixes(); len(got) != 2 || got[1].String() != "192.0.2.7/32" {
+		t.Fatalf("prefixes = %v", got)
+	}
+}
+
+func TestRejects(t *testing.T) {
+	for name, tc := range map[string]struct{ body, want string }{
+		"unknown key":    {"upstream: http://a\nupstrem: x\n", "upstrem"},
+		"no upstream":    {"listen: ':1'\n", "upstream"},
+		"bad scheme":     {"upstream: ftp://a\n", "upstream"},
+		"no host":        {"upstream: 'http://'\n", "upstream"},
+		"bad cidr":       {"upstream: http://a\ntrusted_proxies: ['10.0.0.0/99']\n", "trusted_proxies"},
+		"bad on_error":   {"upstream: http://a\non_error: maybe\n", "on_error"},
+		"bad backstop":   {"upstream: http://a\nbackstop: {mode: block}\n", "backstop.mode"},
+		"half a TLS set": {"upstream: http://a\ntls: {cert: x}\n", "tls"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := load(t, tc.body)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want mention of %q", err, tc.want)
+			}
+		})
+	}
+}
