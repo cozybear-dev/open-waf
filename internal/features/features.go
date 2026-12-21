@@ -45,10 +45,10 @@ const (
 	Dash
 	Underscore
 	Sentence // , ! ?
-	Quote    // ' " `
+	Quote    // " `
 	Angle    // < >
 	Paren
-	Brace // { } [ ]
+	Brace // { }
 	Slash
 	Backslash
 	Semicolon
@@ -62,11 +62,21 @@ const (
 	Plus // + * ~ ^
 	Control
 	Other
+	Bracket  // [ ]
+	Sequence // ../ -- /*
+	Apostrophe
 )
 
-// risky holds the groups attacks are usually built from. Square brackets share
-// a group with braces but are not risky on their own; see classify.
-const risky = Quote | Angle | Backslash | Semicolon | Pipe | Dollar | Percent | Control
+// Risky holds the groups attacks are usually built from.
+const Risky = Apostrophe | Quote | Angle | Brace | Backslash | Semicolon | Pipe | Dollar | Percent | Control | Sequence
+
+// Names of the groups, in the order of their bits.
+var Names = []string{"lower", "upper", "digit", "space", "newline", "letter", "dot", "dash", "underscore", "sentence",
+	"quote", "angle", "paren", "brace", "slash", "backslash", "semicolon", "colon", "equals", "pipe", "dollar", "percent",
+	"hash", "at", "plus", "control", "other", "bracket", "sequence", "apostrophe"}
+
+// Types lists every kind of value.
+var Types = []Type{Empty, Bool, Int, Decimal, UUID, Date, Email, URL, Token, Word, Text, Secret}
 
 type Features struct {
 	Type    Type    `json:"t"`
@@ -92,9 +102,10 @@ func (e *Extractor) Extract(name, value string) Features {
 	f := Features{Len: utf8.RuneCountInString(value), Hash: e.hash(name, value)}
 	f.Type, f.Classes, f.Risky = Classify(value)
 	if f.Type == Int || f.Type == Decimal {
-		f.Neg = value[0] == '-'
-		for i := 0; i < len(value) && value[i] != '.'; i++ {
-			if value[i] != '-' {
+		v := strings.TrimSpace(value)
+		f.Neg = v[0] == '-'
+		for i := 0; i < len(v) && strings.IndexByte(".eE", v[i]) < 0; i++ {
+			if v[i] != '-' {
 				f.Digits++
 			}
 		}
@@ -115,8 +126,9 @@ func Classify(value string) (Type, Classes, bool) {
 	if value == "" {
 		return Empty, 0, false
 	}
-	c, isRisky := classify(value)
-	return detect(value, isRisky), c, isRisky
+	c := classify(value)
+	isRisky := c&Risky != 0
+	return detect(strings.TrimSpace(value), isRisky), c, isRisky
 }
 
 // RiskyByte reports whether an ASCII byte belongs to a risky group. Bytes
@@ -131,7 +143,7 @@ func RiskyByte(b byte) bool {
 	return b < 0x20 || b == 0xEF // full-width forms start with EF
 }
 
-func classify(s string) (c Classes, isRisky bool) {
+func classify(s string) (c Classes) {
 	for _, r := range s {
 		// Full-width forms are often folded to ASCII behind the WAF.
 		if r >= 0xFF01 && r <= 0xFF5E {
@@ -162,7 +174,9 @@ func classify(s string) (c Classes, isRisky bool) {
 				c |= Underscore
 			case ',', '!', '?':
 				c |= Sentence
-			case '\'', '"', '`':
+			case '\'':
+				c |= Apostrophe
+			case '"', '`':
 				c |= Quote
 			case '<', '>':
 				c |= Angle
@@ -170,9 +184,8 @@ func classify(s string) (c Classes, isRisky bool) {
 				c |= Paren
 			case '{', '}':
 				c |= Brace
-				isRisky = true
 			case '[', ']':
-				c |= Brace
+				c |= Bracket
 			case '/':
 				c |= Slash
 			case '\\':
@@ -200,14 +213,15 @@ func classify(s string) (c Classes, isRisky bool) {
 			}
 		}
 	}
-	isRisky = isRisky || c&risky != 0 ||
-		strings.Contains(s, "../") || strings.Contains(s, "--") || strings.Contains(s, "/*")
-	return c, isRisky
+	if strings.Contains(s, "../") || strings.Contains(s, "--") || strings.Contains(s, "/*") {
+		c |= Sequence
+	}
+	return c
 }
 
 var (
 	reInt     = regexp.MustCompile(`^-?[0-9]{1,40}$`)
-	reDecimal = regexp.MustCompile(`^-?[0-9]{1,40}\.[0-9]{1,40}$`)
+	reDecimal = regexp.MustCompile(`^-?[0-9]{1,40}(\.[0-9]{1,40})?([eE][+-]?[0-9]{1,4})?$`)
 	reUUID    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	reDate    = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)?$`)
 	reEmail   = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$`)
@@ -249,15 +263,17 @@ func validDay(s string) bool { _, err := time.Parse("2006-01-02", s); return err
 func IsUUID(v string) bool { return reUUID.MatchString(v) }
 
 func IsToken(v string) bool {
+	if strings.Contains(v, "..") || strings.HasPrefix(v, "/") {
+		return false // a path
+	}
 	if reHex.MatchString(v) {
 		return strings.ContainsAny(v, "0123456789")
 	}
 	if !reB64.MatchString(v) {
 		return false
 	}
-	c, _ := classify(v)
 	const mixed = Lower | Upper | Digit
-	return c&mixed == mixed
+	return classify(v)&mixed == mixed
 }
 
 var secretWords = map[string]bool{

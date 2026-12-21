@@ -29,10 +29,18 @@ import (
 const usage = `Usage: openwaf <command> [-c openwaf.yaml]
 
   proxy                 run the firewall
-  check                 check the configuration and policy
+  tuner                 run the part that learns and adjusts the rules
+  map [--release]       look at the app from the outside; with --release after an update
+  status                overview: rules, clients, recent changes
   explain <reference>   show why a request was refused
   client show           list clients under suspicion
   client unblock <id>   release a client
+  policy ...            list, log, diff, accept, dismiss, rollback, pin, unpin
+  freeze, unfreeze      stop or allow automatic changes
+  check                 check the configuration and policy
+
+map also takes --host <public hostname> and --header "Name: value", for example
+with the cookie of a test account.
 `
 
 func main() {
@@ -41,13 +49,26 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+type command = func(context.Context, *config.Config, []string, io.Writer, io.Writer) error
+
+type options struct {
+	release bool
+	host    string
+	headers []string
+}
+
 func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(errOut, usage)
 		return 2
 	}
-	commands := map[string]func(context.Context, *config.Config, []string, io.Writer, io.Writer) error{
-		"proxy": serve, "check": check, "explain": explain, "client": client,
+	var o options
+	commands := map[string]command{
+		"proxy": serve, "check": check, "explain": explain, "client": client, "tuner": tune, "status": status, "policy": policyCmd,
+		"freeze": freeze("freeze"), "unfreeze": freeze("unfreeze"),
+		"map": func(ctx context.Context, cfg *config.Config, _ []string, out, _ io.Writer) error {
+			return mapApp(ctx, cfg, o, out)
+		},
 	}
 	cmd, ok := commands[args[0]]
 	if !ok {
@@ -57,6 +78,11 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	path := fs.String("c", "openwaf.yaml", "configuration file")
+	if args[0] == "map" {
+		fs.BoolVar(&o.release, "release", false, "a new version of the app has just gone live")
+		fs.StringVar(&o.host, "host", "", "public hostname of the app")
+		fs.Func("header", "header to send, such as a test login", func(s string) error { o.headers = append(o.headers, s); return nil })
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -125,7 +151,8 @@ func check(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer) 
 
 var actions = map[string]string{
 	"pass": "let through", "block": "refused, client is blocked", "strict": "refused, looked wrong from a client under suspicion",
-	"slow": "refused, too many requests from a client under suspicion", "decoy": "opened bait, so the client is now under suspicion or blocked", "timeout": "refused, the upload stalled", "error": "not answered, an error occurred",
+	"slow": "refused, too many requests from a client under suspicion", "decoy": "opened bait, so the client is now under suspicion or blocked", "timeout": "refused, the upload stalled",
+	"baseline": "refused, unlike normal use of this app", "busy": "refused for now, too many uploads at once", "error": "not answered, an error occurred",
 }
 
 func describe(reason string) string {
@@ -136,12 +163,33 @@ func describe(reason string) string {
 		return "changed the decoy cookie"
 	case reason == "backstop":
 		return "matched known attack patterns"
+	case reason == "baseline":
+		return "sent something this app doesn't normally get"
 	case reason == "too-fast":
 		return "went over 60 requests a minute"
 	case reason == "internal-error":
 		return "a check failed inside openwaf"
 	}
 	return reason
+}
+
+var misfits = map[string]string{
+	"type": "isn't the kind of value normally found there", "characters": "has characters not normally found there",
+	"length": "is longer than normal", "negative": "is negative, which is not normal", "structure": "is a list or object, not a single value", "unknown": "is a parameter this page doesn't normally get",
+}
+
+func mismatch(m policy.Mismatch) string {
+	route, field, _ := strings.Cut(m.Rule, "|")
+	what := "field " + field
+	switch field {
+	case "path":
+		what = "part of the address"
+	case "params":
+		what = "something"
+	case "body":
+		return fmt.Sprintf("the body could not be read (%s) on %s [%s]", strings.ReplaceAll(m.Kind, "_", " "), route, m.Mode)
+	}
+	return fmt.Sprintf("%s on %s %s [%s]", what, route, misfits[m.Kind], m.Mode)
 }
 
 func explain(_ context.Context, cfg *config.Config, args []string, out, _ io.Writer) error {
@@ -157,12 +205,15 @@ func explain(_ context.Context, cfg *config.Config, args []string, out, _ io.Wri
 	fmt.Fprintf(w, "Time\t%s\n", e.T.UTC().Format("2 Jan 2006 15:04:05 UTC"))
 	fmt.Fprintf(w, "Request\t%s %s\n", e.Method, e.Route)
 	fmt.Fprintf(w, "Result\t%s (%d)\n", actions[e.Action], e.Status)
-	fmt.Fprintf(w, "Client\t%s, stage %d, established: %t\n", e.Client, e.Stage, e.Est)
+	fmt.Fprintf(w, "Client\t%s, stage %d, established: %t\n", e.Client, max(e.Stage, e.After), e.Est)
 	if e.Addr != e.Client {
 		fmt.Fprintf(w, "Address\t%s\n", e.Addr)
 	}
 	for _, r := range e.Reasons {
 		fmt.Fprintf(w, "Reason\t%s\n", describe(r))
+	}
+	for _, m := range e.Mis {
+		fmt.Fprintf(w, "Unusual\t%s\n", mismatch(m))
 	}
 	for _, r := range e.Rules {
 		fmt.Fprintf(w, "Attack rule\t%d\n", r)

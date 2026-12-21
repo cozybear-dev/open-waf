@@ -1,18 +1,31 @@
 # Point "upstream" in openwaf.yaml at your app, then: docker compose up -d
+x-openwaf: &openwaf
+  build: .
+  image: openwaf
+  volumes:
+    - ./openwaf.yaml:/etc/openwaf/openwaf.yaml:ro
+    - openwaf-data:/var/lib/openwaf
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
 services:
+  # The firewall. It faces the internet.
   openwaf:
-    build: .
+    <<: *openwaf
+    command: ["proxy"]
     # IPv4 only: Docker's default network has no IPv6, and would make all IPv6
     # visitors look like one. See "Docker" in the README to change this.
     ports: ["0.0.0.0:8080:8080"]
-    volumes:
-      - ./openwaf.yaml:/etc/openwaf/openwaf.yaml:ro
-      - openwaf-data:/var/lib/openwaf
     extra_hosts: ["host.docker.internal:host-gateway"] # reaches apps on this machine
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    restart: unless-stopped
+
+  # The part that learns. It only reads and writes files.
+  tuner:
+    <<: *openwaf
+    command: ["tuner"]
+    network_mode: none
+    cpus: 1
 
 volumes:
   openwaf-data:

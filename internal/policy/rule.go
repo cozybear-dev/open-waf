@@ -1,0 +1,180 @@
+package policy
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"openwaf/internal/features"
+)
+
+// Mode is how far a rule has come.
+type Mode string
+
+const (
+	Learn  Mode = "learn"  // nothing is checked yet
+	Shadow Mode = "shadow" // a mismatch is only recorded
+	Score  Mode = "score"  // a mismatch raises suspicion
+	Block  Mode = "block"  // a mismatch is refused
+)
+
+var modes = []Mode{Learn, Shadow, Score, Block}
+
+// Stronger reports whether a does more than b.
+func Stronger(a, b Mode) bool { return slices.Index(modes, a) > slices.Index(modes, b) }
+
+// Groups is a set of character groups, written out by name in the policy file.
+type Groups features.Classes
+
+func (g Groups) MarshalJSON() ([]byte, error) {
+	out := []string{}
+	for i, n := range features.Names {
+		if g&(1<<i) != 0 {
+			out = append(out, n)
+		}
+	}
+	return json.Marshal(out)
+}
+
+func (g *Groups) UnmarshalJSON(b []byte) error {
+	var in []string
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	*g = 0
+	for _, n := range in {
+		i := slices.Index(features.Names, n)
+		if i < 0 {
+			return fmt.Errorf("unknown character group %q", n)
+		}
+		*g |= 1 << i
+	}
+	return nil
+}
+
+// Rule says what normal values of a field look like. It is written in terms of
+// features only, so past traffic can be checked against a new rule.
+type Rule struct {
+	Mode   Mode            `json:"mode"`
+	Rev    int             `json:"rev,omitempty"`   // goes up with every change, so a verdict can be traced to a version
+	Types  []features.Type `json:"types,omitempty"` // for strict fields: the only kinds of value
+	Allow  Groups          `json:"allow,omitempty"` // for others: the only character groups
+	Soft   Groups          `json:"soft,omitempty"`  // groups a few real people use; these never block
+	Free   bool            `json:"free,omitempty"`  // free text: anything but control characters
+	MaxLen int             `json:"max_len,omitempty"`
+	Neg    bool            `json:"neg,omitempty"` // negative numbers are normal
+
+	// Lenient lets harmless mismatches pass, while the rule is in doubt. What
+	// could be an attack is still refused.
+	Lenient bool `json:"lenient,omitempty"`
+}
+
+// Verdict is the result of a check. Kind is empty when the value fits.
+type Verdict struct {
+	Kind  string
+	Risky bool // the mismatch could be an attack, not just something new
+	Soft  bool // only tolerated characters are to blame
+}
+
+const (
+	letters = features.Lower | features.Upper | features.Letter
+	symbols = features.Equals | features.Paren | features.Plus | features.Hash | features.Colon | features.Newline
+)
+
+// suspicious reports whether a value, sent where only a number, date or ID
+// belongs, could be code. Injection there needs no quotes: "1 OR 1=1" will do.
+// A single word or a slip such as "12,5" can't do any harm.
+func suspicious(f features.Features) bool {
+	return f.Risky || f.Type == features.URL ||
+		(f.Type == features.Text && (f.Classes&symbols != 0 || (f.Classes&letters != 0 && f.Classes&features.Space != 0)))
+}
+
+func (r *Rule) Check(f features.Features) Verdict {
+	if f.Type == features.Empty || f.Type == features.Secret {
+		return Verdict{}
+	}
+	if len(r.Types) > 0 {
+		switch {
+		case !slices.Contains(r.Types, f.Type):
+			return Verdict{Kind: "type", Risky: suspicious(f)}
+		case f.Neg && !r.Neg:
+			return Verdict{Kind: "negative"}
+		case r.MaxLen > 0 && f.Len > r.MaxLen:
+			return Verdict{Kind: "length"}
+		}
+		return Verdict{}
+	}
+	extra := f.Classes &^ features.Classes(r.Allow|r.Soft)
+	if r.Free {
+		extra = f.Classes & features.Control
+	}
+	switch {
+	case extra != 0:
+		return Verdict{Kind: "characters", Risky: extra&features.Risky != 0}
+	case r.MaxLen > 0 && f.Len > r.MaxLen:
+		return Verdict{Kind: "length"}
+	case !r.Free && f.Classes&features.Classes(r.Soft) != 0:
+		return Verdict{Kind: "characters", Risky: true, Soft: true}
+	}
+	return Verdict{}
+}
+
+func (r *Rule) validate() error {
+	if !slices.Contains(modes, r.Mode) {
+		return fmt.Errorf("unknown mode %q", r.Mode)
+	}
+	for _, t := range r.Types {
+		if !slices.Contains(features.Types, t) {
+			return fmt.Errorf("unknown type %q", t)
+		}
+	}
+	if r.MaxLen < 0 || r.Rev < 0 {
+		return fmt.Errorf("negative limit")
+	}
+	return nil
+}
+
+var typeNames = map[features.Type]string{
+	features.Bool: "yes/no", features.Int: "whole numbers", features.Decimal: "decimal numbers", features.Date: "dates",
+	features.UUID: "IDs", features.Email: "email addresses", features.Token: "codes", features.Word: "single words",
+}
+
+// String describes what a rule accepts, for people.
+func (r Rule) String() string {
+	limit := ""
+	if r.MaxLen > 0 {
+		limit = fmt.Sprintf(", up to %d characters", r.MaxLen)
+	}
+	if r.Free {
+		return "free text" + limit
+	}
+	if len(r.Types) > 0 {
+		var names []string
+		for _, t := range r.Types {
+			if n := typeNames[t]; n != "" {
+				names = append(names, n)
+			} else {
+				names = append(names, string(t))
+			}
+		}
+		return strings.Join(names, ", ") + limit
+	}
+	named := func(g Groups) string {
+		var out []string
+		for i, n := range features.Names {
+			if g&(1<<i)&Groups(features.Risky) != 0 {
+				out = append(out, n)
+			}
+		}
+		return strings.Join(out, ", ")
+	}
+	s := "text"
+	if n := named(r.Allow); n != "" {
+		s += " with " + n
+	}
+	if n := named(r.Soft); n != "" {
+		s += ", tolerating " + n
+	}
+	return s + limit
+}

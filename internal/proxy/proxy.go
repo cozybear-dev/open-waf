@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"openwaf/internal/backstop"
+	"openwaf/internal/breaker"
 	"openwaf/internal/clients"
 	"openwaf/internal/config"
 	"openwaf/internal/control"
@@ -39,6 +40,7 @@ const (
 	backstopCap   = 3  // the furthest stage the backstop alone can cause
 	backstopLimit = 10 // the most one request can add
 	cookieAge     = 180 * 24 * time.Hour
+	releaseTime   = 48 * time.Hour // how long a new version of the app gets to settle in; learning takes over a day
 )
 
 type checker interface {
@@ -53,6 +55,7 @@ type Proxy struct {
 	features *features.Extractor
 	policy   *policy.Store
 	decoys   *decoy.Set
+	breaker  *breaker.Breaker
 	backstop checker
 	events   *events.Writer
 	forward  *httputil.ReverseProxy
@@ -64,6 +67,8 @@ type Proxy struct {
 	pending atomic.Int64  // work to finish before saving
 
 	inspecting atomic.Int64 // bytes of bodies held in memory
+	holdMu     sync.Mutex
+	holding    map[string]int64 // the same by address
 	bodyIdle   time.Duration
 	saveEvery  time.Duration
 
@@ -93,11 +98,15 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		features:  features.New(keys.Hash),
 		aside:     make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2)), // leave cores free for forwarding
 		bodyIdle:  20 * time.Second,
+		holding:   map[string]int64{},
 		saveEvery: time.Minute,
 		dns:       net.DefaultResolver,
 		lookups:   make(chan struct{}, 4),
 		gateway:   containerGateway(),
 		policy:    policy.NewStore(filepath.Join(cfg.DataDir, "policy", "current.json")),
+	}
+	if p.breaker, err = breaker.Load(BreakerPath(cfg)); err != nil {
+		slog.Error("the state of paused rules is unreadable, starting without it", "error", err)
 	}
 	if err := p.tracker.Load(p.statePath()); err != nil {
 		slog.Error("client history is unreadable, starting without it", "error", err)
@@ -121,11 +130,14 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 	if off, _ := os.ReadFile(p.cookieOffPath()); !cfg.Honeytokens.Cookie || string(off) == p.policy.Current().DecoyCookie {
 		p.decoys.DisableCookie()
 	}
-	bs, err := attackRules()
-	if err != nil {
-		return nil, fmt.Errorf("backstop rules: %w", err)
+	p.backstop = noRules{}
+	if cfg.Backstop.Mode != "off" {
+		bs, err := attackRules()
+		if err != nil {
+			return nil, fmt.Errorf("backstop rules: %w", err)
+		}
+		p.backstop = bs
 	}
-	p.backstop = bs
 	if p.events, err = events.NewWriter(filepath.Join(cfg.DataDir, "events"), now, cfg.EventsMaxMB<<20); err != nil {
 		return nil, err
 	}
@@ -137,6 +149,16 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		ErrorLog:       slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 	return p, nil
+}
+
+// BreakerPath is where the proxy tells the tuner about paused rules.
+func BreakerPath(cfg *config.Config) string { return filepath.Join(cfg.DataDir, "breaker.json") }
+
+// noRules stands in for the backstop when it is switched off.
+type noRules struct{}
+
+func (noRules) Check(*http.Request, *request.Parsed, string, func(int) bool) backstop.Result {
+	return backstop.Result{}
 }
 
 func (p *Proxy) statePath() string     { return filepath.Join(p.cfg.DataDir, "clients.json") }
@@ -155,6 +177,9 @@ type call struct {
 	reserved int64        // bytes claimed for inspecting the body
 	bait     string       // the bait path asked for; the app's answer decides if it counts
 	hasDecoy bool         // came with a cookie of the decoy's name
+	trusted  bool         // from a trusted source
+	values   []policy.Value
+	others   []policy.Place
 }
 
 // unprobed is a finished context, so nothing is sent.
@@ -225,10 +250,12 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 			slog.Warn("some visitors arrive through the container's gateway and can't be told apart; this is normal for requests from this machine, otherwise see \"Docker\" in the README", "gateway", p.gateway)
 		})
 	}
-	d := p.tracker.Decide(c.id, c.now)
+	c.trusted = p.cfg.Trusts(c.id.IP, r.Header)
+	d := p.standing(c)
+	c.ev.Trusted = c.trusted
 	c.ev.Client, c.ev.Addr, c.ev.Net = c.id.Key, c.id.Addr, c.id.Net
 	c.ev.Est, c.ev.Stage = d.Established, d.Stage
-	c.ev.Route = request.RouteShape(r.URL.Path)
+	c.ev.Route = request.Route(r.URL)
 
 	if d.Stage >= 4 {
 		c.ev.Reasons = d.Reasons
@@ -239,7 +266,7 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 		c.ev.Reasons = append(c.ev.Reasons, "decoy-cookie")
 		p.tracker.Charge(c.id, clients.Evidence{Kind: "decoy-cookie", Stage: 5}, c.now)
 		d = p.tracker.Decide(c.id, c.now)
-		c.ev.Stage = d.Stage
+		c.ev.After = d.Stage
 		return &refusal{"block", http.StatusForbidden, d.Until}
 	}
 	c.bait = p.decoys.Path(r)
@@ -252,19 +279,32 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 	if errors.Is(in.Err, os.ErrDeadlineExceeded) {
 		return &refusal{action: "timeout", status: http.StatusRequestTimeout}
 	}
+	if c.reserved > 0 {
+		r.Body = &releasingBody{ReadCloser: r.Body, left: int64(len(in.Prefix)), done: func() { p.release(c) }}
+	}
 	c.ev.Fields = p.describe(in.Fields)
+	c.values = values(in.Fields, c.ev.Fields)
+	for _, o := range in.Others {
+		c.others = append(c.others, policy.Place{Shape: o.Route, Vars: values(o.Vars, p.describe(o.Vars))})
+	}
+	if slices.Contains(in.Ambiguities, "unread_body") && c.pol.BlocksBody(r.Method, in.Route, c.values, c.others...) {
+		return &refusal{"busy", http.StatusServiceUnavailable, c.now.Add(2 * time.Second)}
+	}
 	c.ev.Amb = in.Ambiguities
+	if no := p.judge(c, r, in, &d); no != nil {
+		return no
+	}
 	if p.runAside(c, r, in, d.Stage) {
 		return nil
 	}
 	v := p.consult(c.id, c.pol, c.now, r, in)
 	merge(&c.ev, v)
 	if v.charged {
-		d = p.tracker.Decide(c.id, c.now)
-		c.ev.Stage = d.Stage
+		d = p.standing(c)
+		c.ev.After = d.Stage
 	}
-	// Until a baseline exists, strict means nothing suspicious at all.
-	if d.Stage >= 3 && (len(c.ev.Rules) > 0 || len(c.ev.Amb) > 0) {
+	// The baseline has had its say. Beyond it, strict means nothing suspicious.
+	if d.Stage >= 3 && (len(c.ev.Rules) > 0 || c.pol.Odd(r.Method, in.Route, c.values, c.ev.Amb, c.others...)) {
 		return &refusal{action: "strict", status: http.StatusForbidden}
 	}
 	return nil
@@ -308,6 +348,14 @@ func (p *Proxy) runAside(c *call, r *http.Request, in *request.Parsed, stage int
 		v = p.consult(id, pol, now, seen, in)
 	}()
 	return true
+}
+
+func values(in []request.Field, described []events.Field) []policy.Value {
+	out := make([]policy.Value, len(in))
+	for i, f := range described {
+		out[i] = policy.Value{Loc: f.Loc, Name: f.Name, F: f.Features, Loose: in[i].Loose}
+	}
+	return out
 }
 
 func (p *Proxy) describe(in []request.Field) []events.Field {
@@ -411,6 +459,9 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 			pr.Out.Header.Del(h)
 		}
 	}
+	for _, h := range p.cfg.SecretHeaders() {
+		pr.Out.Header.Del(h)
+	}
 	trusted := p.ids.Trusted(pr.In)
 	if trusted {
 		pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
@@ -490,7 +541,7 @@ func (p *Proxy) caught(c *call, userAgent string) {
 		}
 	}
 	charge()
-	c.ev.Stage = p.tracker.Decide(id, now).Stage
+	c.ev.After = p.tracker.Decide(id, now).Stage
 }
 
 // introduce gives a new browser its cookies, but only on answers no shared
@@ -591,7 +642,7 @@ func refuse(w http.ResponseWriter, r *http.Request, c *call, no *refusal) {
 	case http.StatusServiceUnavailable:
 		title, text = "Temporarily unavailable", "Please try again shortly."
 	}
-	if wait := no.until.Sub(c.now); wait > 0 && no.status == http.StatusTooManyRequests {
+	if wait := no.until.Sub(c.now); wait > 0 && no.status != http.StatusForbidden {
 		h.Set("Retry-After", strconv.Itoa(max(1, int(wait.Seconds()))))
 	}
 	accept := r.Header.Get("Accept")
@@ -618,6 +669,12 @@ func (p *Proxy) Probe(ctx context.Context) error {
 
 // Reload reads the policy file again. On any problem the current policy stays.
 func (p *Proxy) Reload() error { return p.policy.Reload() }
+
+// Stage returns how suspect an address is, without its cookies.
+func (p *Proxy) Stage(addr string) int {
+	r := &http.Request{RemoteAddr: net.JoinHostPort(addr, "0"), Header: http.Header{}}
+	return p.tracker.Decide(p.ids.Identify(r, p.now()), p.now()).Stage
+}
 
 // Sync puts events and client state on disk now.
 func (p *Proxy) Sync() error {
@@ -708,6 +765,11 @@ func (p *Proxy) command(req control.Request) control.Response {
 	switch req.Op {
 	case "sync":
 		if err := p.Sync(); err != nil {
+			return control.Response{Error: err.Error()}
+		}
+		return control.Response{OK: true}
+	case "release":
+		if err := p.breaker.Release(p.now().Add(releaseTime)); err != nil {
 			return control.Response{Error: err.Error()}
 		}
 		return control.Response{OK: true}

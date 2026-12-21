@@ -38,6 +38,15 @@ func TestRouteShape(t *testing.T) {
 	}
 }
 
+// An encoded slash belongs to the value, not to the address.
+func TestEncodedSlash(t *testing.T) {
+	r := httptest.NewRequest("GET", "/files/..%2f..%2fetc%2Fpasswd/x", nil)
+	p := Parse(r, limit)
+	if p.Route != "/files/{text}/x" || Route(r.URL) != p.Route || strings.Join(find(p, "path", "1"), "") != "../../etc/passwd" {
+		t.Errorf("%s %+v", p.Route, p.Fields)
+	}
+}
+
 func TestKeyShape(t *testing.T) {
 	for in, want := range map[string]string{
 		"qty": "qty", "user[name]": "user[name]", "rows[12][id]": "rows[][id]", "jo@x.com": "{text}", "1841": "{int}",
@@ -148,12 +157,15 @@ func TestAmbiguity(t *testing.T) {
 		"bad_json":        post("application/json", `{"a":`),
 		"bad_form":        post("application/x-www-form-urlencoded", "a=%zz"),
 		"bad_multipart":   post("multipart/form-data; boundary=x", "--x\r\nnope"),
+		"bad_multipart ":  post("multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nno end"),
+		"bad_multipart  ": post("multipart/form-data; boundary=x", "--x\r\nlooks: like a header"),
 		"encoded_body":    enc,
 		"oversize":        post("application/x-www-form-urlencoded", "a="+strings.Repeat("x", limit+1)),
 		"type_mismatch":   post("text/plain", `{"a":1}`),
+		"unparsed_body":   post("application/xml", "<a/>"),
 		"too_many_fields": q(many),
 	} {
-		if p := Parse(r, limit); !slices.Contains(p.Ambiguities, want) {
+		if p := Parse(r, limit); !slices.Contains(p.Ambiguities, strings.TrimSpace(want)) {
 			t.Errorf("%s not raised: %v", want, p.Ambiguities)
 		}
 	}

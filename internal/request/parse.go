@@ -32,6 +32,7 @@ type Field struct {
 	Name  string // shaped, see KeyShape
 	Value string // for a file, its content type
 	Size  int64  // for a file
+	Loose string // the name without the ways to write it differently, see Loosen
 }
 
 type Parsed struct {
@@ -41,6 +42,7 @@ type Parsed struct {
 	Prefix      []byte   // the inspected start of the body
 	OddNames    []string // field names whose text the shape hides
 	Err         error    // why the body couldn't be read, if it couldn't
+	Others      []Place  // what else the address may mean to the app
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
@@ -75,7 +77,9 @@ func (p *Parsed) add(f Field) bool {
 func Parse(r *http.Request, limit int64) *Parsed {
 	p := &Parsed{}
 	var vars []Field
-	p.Route, vars = shapePath(r.URL.Path)
+	parts := segments(r.URL)
+	p.Others = otherwise(parts)
+	p.Route, vars = shapeParts(parts)
 	for _, f := range vars {
 		p.add(f)
 		p.checkText(f.Value)
@@ -123,7 +127,7 @@ func (p *Parsed) pairs(raw, loc, bad string) {
 			p.flag("dup_param")
 		}
 		seen[key] = true
-		if !p.add(Field{Loc: loc, Name: p.named(key), Value: val}) {
+		if !p.add(Field{Loc: loc, Name: p.named(key), Value: val, Loose: Loosen(key)}) {
 			return
 		}
 	}
@@ -142,14 +146,12 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 		p.flag("unread_body")
 		return
 	}
-	ct, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil {
-		ct = ""
+	if len(r.Header.Values("Content-Type")) > 1 {
+		p.flag("dup_type")
 	}
-	isJSON := ct == "application/json" || strings.HasSuffix(ct, "+json")
-	isForm := ct == "application/x-www-form-urlencoded"
-	isMulti := ct == "multipart/form-data"
-	if !isJSON && !isForm && !isMulti && r.ContentLength < 0 {
+	ct, boundary := bodyType(r.Header.Get("Content-Type"))
+	isJSON, isForm, isMulti := ct == "json", ct == "form", ct == "multipart"
+	if ct == "other" && r.ContentLength < 0 {
 		// A stream of a type we don't read. Waiting for it could hang the
 		// request, because the app may answer before the client finishes.
 		p.flag("unread_stream")
@@ -190,13 +192,48 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 		}
 		p.pairs(string(buf), "form", "bad_form")
 	case isMulti:
-		p.multipart(buf, params["boundary"], cut)
+		p.multipart(buf, boundary, cut)
 	default:
-		if t := bytes.TrimLeft(buf, " \t\r\n\ufeff"); len(t) > 0 && (t[0] == '{' || t[0] == '[') && json.Valid(t) {
+		t := bytes.TrimLeft(buf, " \t\r\n\ufeff")
+		switch {
+		case len(t) > 0 && (t[0] == '{' || t[0] == '['):
+			// Some apps read JSON whatever it is called.
 			p.flag("type_mismatch")
 			p.json(t, cut)
+		case ct == "" && len(t) > 0 && t[0] != '<':
+			p.pairs(string(buf), "form", "bad_form") // the usual guess
+		default:
+			p.flag("unparsed_body")
 		}
 	}
+}
+
+var reBoundary = regexp.MustCompile(`(?i)boundary="?([^";,\s]{1,200})`)
+
+// bodyType reads a Content-Type header as generously as most apps do. Rejecting
+// an odd one here would only hide the body from the checks.
+func bodyType(h string) (kind, boundary string) {
+	name := strings.ToLower(strings.TrimSpace(h))
+	if i := strings.IndexAny(name, ";, \t"); i >= 0 {
+		name = name[:i]
+	}
+	switch {
+	case name == "":
+		return "", ""
+	case strings.Contains(name, "json"):
+		return "json", ""
+	case strings.Contains(name, "form-urlencoded"):
+		return "form", ""
+	case strings.HasPrefix(name, "multipart/"):
+		if _, params, err := mime.ParseMediaType(h); err == nil {
+			return "multipart", params["boundary"]
+		}
+		if m := reBoundary.FindStringSubmatch(h); m != nil {
+			boundary = m[1]
+		}
+		return "multipart", boundary
+	}
+	return "other", ""
 }
 
 type errReader struct{ err error }
@@ -205,6 +242,7 @@ func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 
 type level struct {
 	name   string // path to this container
+	loose  string
 	object bool
 	keys   map[string]bool
 	key    string // pending key, when object
@@ -244,6 +282,16 @@ func (p *Parsed) json(b []byte, cut bool) {
 		}
 		return short(top.name + "." + p.named(top.key))
 	}
+	childLoose := func() string {
+		if len(stack) == 0 {
+			return ""
+		}
+		top := stack[len(stack)-1]
+		if !top.object {
+			return top.loose
+		}
+		return strings.Trim(short(top.loose+"."+Loosen(top.key)), ".")
+	}
 	done := false
 	for n := 0; ; n++ {
 		if n > maxTokens {
@@ -279,7 +327,7 @@ func (p *Parsed) json(b []byte, cut bool) {
 			top.keys[top.key] = true
 			continue
 		}
-		name := childName()
+		name, loose := childName(), childLoose()
 		if top != nil {
 			top.hasKey = false
 		}
@@ -290,7 +338,7 @@ func (p *Parsed) json(b []byte, cut bool) {
 				p.flag("bad_json")
 				return
 			}
-			stack = append(stack, &level{name: name, object: v == '{', keys: map[string]bool{}})
+			stack = append(stack, &level{name: name, loose: loose, object: v == '{', keys: map[string]bool{}})
 			continue
 		case string:
 			val = v
@@ -301,7 +349,7 @@ func (p *Parsed) json(b []byte, cut bool) {
 			val = strconv.FormatBool(v)
 		}
 		done = len(stack) == 0
-		if !p.add(Field{Loc: "json", Name: name, Value: val}) {
+		if !p.add(Field{Loc: "json", Name: name, Value: val, Loose: loose}) {
 			return
 		}
 	}
@@ -316,6 +364,9 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 	if boundary == "" {
 		p.flag("bad_multipart")
 		return
+	}
+	if !bytes.Contains(b, []byte("--"+boundary+"--")) {
+		bad() // no end; some apps read it anyway
 	}
 	mr := multipart.NewReader(bytes.NewReader(b), boundary)
 	seen := map[string]bool{}
@@ -338,7 +389,7 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 			n, err := io.Copy(io.Discard, part)
 			ct, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
 			if !p.add(Field{Loc: "file", Name: p.named(key), Value: ct, Size: n}) ||
-				!p.add(Field{Loc: "filename", Name: p.named(key), Value: raw}) {
+				!p.add(Field{Loc: "filename", Name: p.named(key), Value: raw, Loose: Loosen(key)}) {
 				return
 			}
 			p.checkText(raw)
@@ -353,7 +404,7 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 		}
 		val, err := io.ReadAll(io.LimitReader(part, maxPartBytes))
 		p.checkText(string(val))
-		if !p.add(Field{Loc: "form", Name: p.named(key), Value: string(val)}) {
+		if !p.add(Field{Loc: "form", Name: p.named(key), Value: string(val), Loose: Loosen(key)}) {
 			return
 		}
 		if err != nil {

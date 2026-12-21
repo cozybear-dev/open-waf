@@ -48,6 +48,17 @@ func TestRisky(t *testing.T) {
 	}
 }
 
+func TestRiskyFollowsFromTheGroups(t *testing.T) {
+	for _, v := range []string{"a[0]", "../x", "1--", "/*", "{a}", "O'Brien", "plain", "a/b"} {
+		if f := x.Extract("f", v); f.Risky != (f.Classes&Risky != 0) {
+			t.Errorf("%q: %+v", v, f)
+		}
+	}
+	if x.Extract("f", "a[0]").Risky {
+		t.Error("square brackets are common in ordinary values")
+	}
+}
+
 func TestSecretsAreNotDescribed(t *testing.T) {
 	for _, n := range []string{"password", "newPassword", "user[password]", "api_key", "csrf_token", "cardNumber", "cvv", "PIN", "userpassword"} {
 		if got := x.Extract(n, "hunter2"); got != (Features{Type: Secret}) {

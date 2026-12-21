@@ -3,9 +3,11 @@ package config
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -34,7 +36,11 @@ type Config struct {
 
 	upstream *url.URL
 	proxies  []netip.Prefix
+	sources  []netip.Prefix
+	secrets  []headerSecret
 }
+
+type headerSecret struct{ name, value string }
 
 type TLS struct {
 	Cert string `yaml:"cert"`
@@ -42,7 +48,7 @@ type TLS struct {
 }
 
 // Backstop controls the OWASP rules. In "shadow" matches are only recorded; in
-// "score" they raise suspicion about the client.
+// "score" they raise suspicion about the client; "off" saves the time.
 type Backstop struct {
 	Mode string `yaml:"mode"`
 }
@@ -109,8 +115,24 @@ func (c *Config) Validate() error {
 	if c.OnError != "open" && c.OnError != "closed" {
 		return fmt.Errorf("on_error: %q must be open or closed", c.OnError)
 	}
-	if c.Backstop.Mode != "shadow" && c.Backstop.Mode != "score" {
-		return fmt.Errorf("backstop.mode: %q must be shadow or score", c.Backstop.Mode)
+	if m := c.Backstop.Mode; m != "off" && m != "shadow" && m != "score" {
+		return fmt.Errorf("backstop.mode: %q must be off, shadow or score", m)
+	}
+	c.sources, c.secrets = nil, nil
+	for _, s := range c.TrustedSources {
+		if h, ok := strings.CutPrefix(s, "header:"); ok {
+			name, value, _ := strings.Cut(h, "=")
+			if name == "" || len(value) < 12 {
+				return errors.New("trusted_sources: a header needs a name and a secret of at least 12 characters, as in header:X-Test-Run=...")
+			}
+			c.secrets = append(c.secrets, headerSecret{http.CanonicalHeaderKey(name), value})
+			continue
+		}
+		p, err := parsePrefix(s)
+		if err != nil {
+			return fmt.Errorf("trusted_sources: %q is not an address, a range or header:Name=secret", s)
+		}
+		c.sources = append(c.sources, p)
 	}
 	if (c.TLS.Cert == "") != (c.TLS.Key == "") {
 		return errors.New("tls: set both cert and key, or neither")
@@ -141,3 +163,27 @@ func parsePrefix(s string) (netip.Prefix, error) {
 
 func (c *Config) UpstreamURL() *url.URL         { return c.upstream }
 func (c *Config) ProxyPrefixes() []netip.Prefix { return c.proxies }
+
+// Trusts reports whether a request comes from a source that shows what is
+// normal, such as the owner's own tests.
+func (c *Config) Trusts(ip netip.Addr, h http.Header) bool {
+	for _, p := range c.sources {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	for _, s := range c.secrets {
+		if subtle.ConstantTimeCompare([]byte(h.Get(s.name)), []byte(s.value)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// SecretHeaders lists the headers that must not reach the app.
+func (c *Config) SecretHeaders() (out []string) {
+	for _, s := range c.secrets {
+		out = append(out, s.name)
+	}
+	return out
+}

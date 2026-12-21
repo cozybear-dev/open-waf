@@ -12,12 +12,14 @@ import (
 
 	"openwaf/internal/config"
 	"openwaf/internal/proxy"
+	"openwaf/internal/tuner"
 )
 
 // World is an app, the proxy in front of it and a clock.
 type World struct {
 	Config *config.Config
 	Proxy  *proxy.Proxy
+	Tuner  *tuner.Tuner
 	app    *httptest.Server
 
 	mu  sync.Mutex
@@ -38,7 +40,44 @@ func NewWorld(dataDir string, tweak func(*config.Config)) (*World, error) {
 	if w.Proxy, err = proxy.New(w.Config, w.Now); err != nil {
 		return nil, err
 	}
+	if w.Tuner, err = tuner.New(w.Config, w.Now); err != nil {
+		return nil, err
+	}
 	return w, w.Proxy.Probe(context.Background())
+}
+
+// Step lets time pass and has the tuner work through what happened.
+func (w *World) Step(d time.Duration) error {
+	if err := w.Pass(d); err != nil {
+		return err
+	}
+	if err := w.Tuner.Step(); err != nil {
+		return err
+	}
+	return w.Proxy.Reload()
+}
+
+// Pass lets time pass without the tuner.
+func (w *World) Pass(d time.Duration) error {
+	if err := w.Proxy.Sync(); err != nil {
+		return err
+	}
+	w.Advance(d)
+	return w.Proxy.Sync()
+}
+
+// Crowd runs fn for each of n visitors, several at a time.
+func Crowd(n int, fn func(i int)) {
+	var wg sync.WaitGroup
+	const workers = 8
+	for g := range workers {
+		wg.Go(func() {
+			for i := g; i < n; i += workers {
+				fn(i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func (w *World) Close() { w.Proxy.Close(); w.app.Close() }

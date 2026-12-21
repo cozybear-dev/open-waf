@@ -8,6 +8,7 @@ import (
 
 const (
 	maxInspecting = 256 << 20 // bytes of request bodies held at once
+	maxPerAddress = 16 << 20  // of those, for any one address
 	bodyRate      = 8 << 10   // bytes a second an upload has to keep up while we hold it
 )
 
@@ -53,7 +54,7 @@ func (b *pacedBody) lift() {
 }
 
 // reserve claims memory for inspecting a request's body. When too much is in
-// use already it returns 0, and the body is passed on without a look.
+// use already, by everyone or by this address, it returns 0.
 func (p *Proxy) reserve(c *call, r *http.Request) int64 {
 	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
 		return p.cfg.MaxInspectBytes
@@ -62,15 +63,43 @@ func (p *Proxy) reserve(c *call, r *http.Request) int64 {
 	if r.ContentLength > 0 {
 		need = min(need, r.ContentLength)
 	}
-	if p.inspecting.Add(need) > maxInspecting {
-		p.inspecting.Add(-need)
+	p.holdMu.Lock()
+	defer p.holdMu.Unlock()
+	if p.inspecting.Load()+need > maxInspecting || p.holding[c.id.Addr]+need > maxPerAddress {
 		return 0
 	}
+	p.inspecting.Add(need)
+	p.holding[c.id.Addr] += need
 	c.reserved = need
 	return p.cfg.MaxInspectBytes
 }
 
 func (p *Proxy) release(c *call) {
+	p.holdMu.Lock()
+	defer p.holdMu.Unlock()
+	if c.reserved == 0 {
+		return
+	}
 	p.inspecting.Add(-c.reserved)
+	if p.holding[c.id.Addr] -= c.reserved; p.holding[c.id.Addr] <= 0 {
+		delete(p.holding, c.id.Addr)
+	}
 	c.reserved = 0
+}
+
+// releasingBody gives the memory back as soon as the app has taken the part
+// that was held, rather than when it has answered.
+type releasingBody struct {
+	io.ReadCloser
+	left int64
+	done func()
+}
+
+func (b *releasingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if b.left -= int64(n); b.done != nil && (b.left <= 0 || err != nil) {
+		b.done()
+		b.done = nil
+	}
+	return n, err
 }

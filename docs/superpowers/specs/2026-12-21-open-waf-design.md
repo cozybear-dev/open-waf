@@ -78,12 +78,12 @@ visitor --> | identify -> decoys -> baseline -> backstop -> stage    | --> app
 ```
 
 - The proxy faces the internet. It holds no AI key and has no database.
-- The tuner owns a SQLite database, holds the AI key and accepts no inbound connections.
+- The tuner keeps its own files, holds the AI key and accepts no inbound connections.
 - They only exchange files: compressed event files one way, versioned policy files the other. Policy files are written to a temporary name and then renamed. The proxy validates a new policy, compiles it and swaps it in with no restart.
 - If the tuner stops, the proxy carries on with the last good policy. If a new policy is invalid, the proxy keeps the old one and reports it.
 - If the proxy hits an internal error while checking a request, it lets that request through and logs it. `on_error: closed` changes that. **[call]**
 
-Libraries: Go standard library reverse proxy, `corazawaf/coraza/v3`, `corazawaf/coraza-coreruleset/v4`, `modernc.org/sqlite` (no C compiler needed), `anthropics/anthropic-sdk-go/v2`. Pin exact versions that are at least two weeks old, except when a newer release fixes security holes in the one we would pin.
+Libraries: Go standard library reverse proxy, `corazawaf/coraza/v3`, `corazawaf/coraza-coreruleset/v4`, `anthropics/anthropic-sdk-go/v2`. Pin exact versions that are at least two weeks old, except when a newer release fixes security holes in the one we would pin.
 
 ## Core idea: rules only use what the logs record
 
@@ -124,7 +124,7 @@ Harmless changes are easy to accept, so real users recover quickly. Risky ones a
 - records forms and their fields, and scans JavaScript files for API paths;
 - notes which common probe paths (such as `/.env` or `/wp-login.php`) do not exist, so they can become decoys.
 
-Everything found this way starts in `learn` mode. Declared OpenAPI types and ranges are trusted as a starting point. It is safe to run again, for example after each release from CI, which also opens a 24-hour release window (see Releases).
+Everything found this way starts in `learn` mode. Declared OpenAPI types and ranges are trusted as a starting point. It is safe to run again, for example after each release from CI, which also opens a 48-hour release window (see Releases).
 
 ## Stage 2: learn from legitimate users
 
@@ -145,7 +145,7 @@ Everything found this way starts in `learn` mode. Declared OpenAPI types and ran
 An observation can only shape the baseline if all of these hold:
 
 - the app answered with a 2xx or 3xx status;
-- the client is at stage 0 and has never touched a honeytoken;
+- the client is at stage 0 or 1 and has never touched a honeytoken;
 - the backstop raised nothing serious;
 - it is at least 24 hours old. If its client is flagged in the meantime, everything that client contributed is removed.
 
@@ -263,17 +263,17 @@ Every change passes the same checks, whether it came from statistics or the AI. 
 
 Loosening that passes steps 1 to 3 goes live immediately, because waiting means real users stay blocked.
 
-**Fixing a rule that already blocks.** Blocked requests never reach the app, so there is no app response to learn from. When enough established clients are blocked by the same harmless mismatch, the rule drops to `shadow` for up to 24 hours. If the app accepts those requests, the loosening is made permanent. If it rejects them, the rule returns. Risky mismatches get no such trial; for those, the blocked requests themselves count towards the higher bar.
+**Fixing a rule that already blocks.** Blocked requests never reach the app, so there is no app response to learn from. When enough established clients are blocked by the same harmless mismatch, the rule turns lenient for 24 hours. If the app accepts those requests, the loosening is made permanent. If it rejects them, the rule returns. Risky mismatches get no such trial; for those, the blocked requests themselves count towards the higher bar.
 
 ## Releases: when the app changes
 
 A new app version can make many normal requests look wrong at once. The daily run is too slow for that, so the proxy has a **circuit breaker** based on the **wrong-rule test**: within 10 minutes, one rule blocks at least 3 established clients from at least 3 network ranges, they make up at least 20% of the established clients using that route, and their mismatches are harmless.
 
-When that happens the rule drops to `shadow` straight away and the tuner is told. In `shadow` a mismatch adds no suspicion, so users of the new version aren't punished and their traffic still teaches the baseline. The backstop, honeytokens and client stages stay active. The rule must pass the gate again to return to `block`.
+When that happens the rule turns lenient straight away and the tuner is told. A lenient rule still refuses risky mismatches, but a harmless one passes and adds no suspicion, so users of the new version aren't punished and their traffic still teaches the baseline. The backstop, honeytokens and client stages stay active. The rule must pass the gate again to return to `block`.
 
 Limits on abuse: risky mismatches never open the breaker and stay blocked, and one rule can be paused this way only once a week before the operator has to step in. An attacker with a few aged clients on a quiet site could still pause a rule's harmless part. That is accepted. **[call]**
 
-`openwaf map --release` opens a 24-hour window in which new routes and fields stay in `shadow`. If a release makes an existing strict field accept risky characters, neither the window nor the breaker covers it; accept the held change with `openwaf policy accept`.
+`openwaf map --release` opens a 48-hour window in which new routes and fields stay in `shadow`. If a release makes an existing strict field accept risky characters, neither the window nor the breaker covers it; accept the held change with `openwaf policy accept`.
 
 ## Using it
 

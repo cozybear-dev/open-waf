@@ -4,13 +4,13 @@
 
 A web application firewall that learns how your app is normally used, instead of guessing which requests look malicious. It runs as a proxy in front of any web app.
 
-**Status: early.** Step 1 of 4 is built. It catches people who touch bait, blocks them in stages, and records what the next steps will learn from. **It does not yet stop a well-aimed attack on its first request.** That needs the learned baseline, which is step 2.
+**Status: early.** Steps 1 and 2 of 4 are built. It has been tested on simulated traffic and a demo app, not yet on a busy real site.
 
 | Step | What it adds | State |
 |---|---|---|
 | 1. Proxy | Forwarding, bait, staged blocking, privacy-safe logs | Working |
-| 2. Learning | Maps the app, learns normal use, enforces it, undoes its own mistakes | Next |
-| 3. AI tuner | Reads logs in bulk and writes tested policy changes | Planned |
+| 2. Learning | Maps the app, learns normal use, enforces it, undoes its own mistakes | Working |
+| 3. AI tuner | Reads logs in bulk and writes tested policy changes | Next |
 | 4. Deeper traps | Bait links in pages, fake secrets, limits on password stuffing and data harvesting | Planned |
 
 The full design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-21-open-waf-design.md).
@@ -33,6 +33,33 @@ docker compose exec openwaf openwaf client show
 docker compose exec openwaf openwaf client unblock <id>
 ```
 
+Then let it have a look at your app, and check on it now and then:
+
+```sh
+docker compose exec openwaf openwaf map
+docker compose exec openwaf openwaf status
+```
+
+## How it learns
+
+Two programs share a folder. The **proxy** faces your visitors and checks each request against a list of rules, which takes microseconds. The **tuner** reads the logs once an hour and maintains that list.
+
+For every input of every page the tuner works out what real visitors send: whole numbers, dates, email addresses, IDs, short text or free text. A rule then goes through three steps, at least a day each:
+
+| Step | What happens to a request that doesn't fit |
+|---|---|
+| `shadow` | It is only noted |
+| `score` | It passes, and raises suspicion about the visitor |
+| `block` | It is refused, with a reference the visitor can quote |
+
+**Expect about four days** from the first visitors to the first blocking rules, on pages with a thousand or more requests a day. Quieter pages take longer and may stop at `score`. To speed that up, let your own tests show what is normal: list their address or a secret header under `trusted_sources`. Trusted sources aren't blocked by learned rules, so keep the list short.
+
+**It is easy on new but harmless things and strict on risky ones.** In text, rules never object to letters, accents or ordinary punctuation, and an apostrophe never gets anyone refused. What they refuse is what attacks are made of, such as angle brackets and semicolons, in places where your visitors don't use them. Fields for numbers, dates and IDs are held to exactly that. Parameters it doesn't know, such as those added by adverts, never get anyone refused.
+
+**It repairs itself.** If a rule suddenly refuses several regular visitors for something harmless, it lets such requests pass within minutes, and is adjusted once your app has shown that it accepts them. What could be an attack is still refused meanwhile. Risky changes to a rule that already blocks need regular visitors from 100 different networks. With fewer, they wait for you in `openwaf status`.
+
+**After you release a new version** of your app, run `openwaf map --release`. New parameters then don't count against anyone for two days.
+
 ## How it treats visitors
 
 Suspicion builds up per visitor and halves every 30 minutes.
@@ -42,7 +69,7 @@ Suspicion builds up per visitor and halves every 30 minutes.
 | 0 Normal | None |
 | 1 Watch | Recorded |
 | 2 Slow | At most 60 requests a minute |
-| 3 Strict | Requests that match an attack rule or are oddly formed are refused |
+| 3 Strict | Anything that doesn't fit the learned rules, matches an attack rule or is oddly formed is refused |
 | 4 Short block | 10 minutes |
 | 5 Long block | 1 hour, doubling each time, up to 7 days |
 
@@ -51,17 +78,24 @@ Suspicion builds up per visitor and halves every 30 minutes.
 - **Established visitors**, known for a day with 20 or more successful requests, keep working even when someone else at their address is blocked. They also get one mistake with bait before a block.
 - **Other websites can't trip bait for your visitors** by embedding a link or image. On sites without HTTPS browsers say less about where a request came from, so a determined site could still manage it there.
 
-The OWASP attack rules also run on every request, but only as a second opinion. By default matches are just recorded. With `backstop: { mode: score }` they raise suspicion too, up to stage 3. They never block anyone outright.
+The OWASP attack rules also run on every request, but only as a second opinion. By default matches are just recorded. With `backstop: { mode: score }` they raise suspicion too, up to stage 3. They never block anyone outright. `off` saves the processor time.
 
 ## Commands
 
 | Command | Does |
 |---|---|
 | `openwaf proxy` | Runs the firewall |
+| `openwaf tuner` | Runs the part that learns |
+| `openwaf map [--release]` | Looks at your app: pages, forms, scripts and an OpenAPI file if you have one. It only sends GET requests and skips links that look as if they do something, such as delete or approve. `--host` sets the public hostname, `--header` adds a header such as a test login. Use a login with few rights, since apps can have links it doesn't recognise |
+| `openwaf status` | Overview: rules, visitors, recent changes, and what is waiting for you |
+| `openwaf explain <reference>` | Shows why a request was refused |
+| `openwaf client show`, `client unblock <id>` | Lists visitors under suspicion, and releases one |
+| `openwaf policy list`, `log`, `diff <version>` | Shows the rules, and what changed and why |
+| `openwaf policy accept <id>`, `dismiss <id>` | Decides on a change that is waiting for you |
+| `openwaf policy rollback <version>` | Goes back; the tuner leaves those rules alone for two weeks |
+| `openwaf policy pin <rule>`, `unpin <rule>` | Keeps one rule as it is |
+| `openwaf freeze`, `unfreeze` | Stops or allows all automatic changes |
 | `openwaf check` | Checks the configuration and policy |
-| `openwaf explain <reference>` | Shows why a request was refused, using the reference on the block page |
-| `openwaf client show` | Lists visitors under suspicion |
-| `openwaf client unblock <id>` | Releases a visitor and the address they use |
 
 All settings are described in [openwaf.example.yaml](openwaf.example.yaml).
 
@@ -74,6 +108,23 @@ Everything stays in `data_dir`, readable only by openwaf's own user.
 - **Worth knowing:** plain words in paths and field names are kept as text, so `/users/jane` is stored as it is. Anything with digits or symbols, such as `/users/1841`, `/users/jane@example.com` or the code in a password-reset link, is not.
 
 Nothing is sent anywhere in this version, apart from a DNS lookup when a visitor claiming to be a search engine opens bait.
+
+## How well it works
+
+In a simulation with a small shop, 150 regular visitors and 80 new ones a day, after nine days of learning:
+
+| | Result |
+|---|---|
+| Ordinary requests refused over the next two days | 0 of 9,276 |
+| Attacks refused in fields for numbers, IDs and email addresses | 148 of 150 |
+| Attacks refused in a name field, where apostrophes are allowed | 22 of 30 |
+| Attacks refused in free text, such as comments | 1 of 30 |
+| 60 attackers trying to teach it to accept their values, against rules in force | Failed |
+| The same from the first day, from two networks | Failed |
+| 200 new visitors arriving by an advert through one shared address | None refused |
+| New version of the shop with longer product numbers | 3 of 120 regulars refused, once each, before the rule was paused |
+
+**Free text is the weak spot.** People write anything in a comment, so learned rules can't tell much there. That leaves the bait and the OWASP rules, and your app has to handle such text safely anyway. The simulation is ours, so treat these figures as a sign that it works, not as proof for your site. Run it with `scripts/go test ./internal/sim -v`.
 
 ## Speed
 
@@ -88,11 +139,13 @@ These vary by a millisecond or two between runs. Flat out, it handled about 12,0
 
 ## Limits
 
-- One proxy protects one app, on one machine.
+- One proxy protects one app, on one machine. For a site with 100,000 visitors a day, give the tuner about 1 GB of memory.
 - GraphQL, XML and WebSocket messages pass through with only basic checks. gRPC works only if your app serves it over TLS.
-- At most 256 MB of request bodies are held for checking at once. Beyond that, bodies pass unchecked and are marked as such.
+- An attacker who is there from the very first day, with visitors in several networks, can keep a field from being locked down, because their values then look normal. Rules already in force aren't affected.
+- At most 256 MB of request bodies are held for checking at once, 16 MB for any one address. Beyond that, forms with rules get a "try again" answer, and other bodies pass unchecked.
 - Someone who knows how openwaf works can fake the browser header that marks a request as coming from another site, and so open bait paths unnoticed.
-- `openapi`, `login_failure`, `trusted_sources`, `webhook`, `tuner` and `honeytokens.inject_html` are accepted in the configuration but do nothing yet.
+- Attacks that look like normal use, such as trying stolen passwords or paging through other people's records, are not recognised yet. That is step 4.
+- `login_failure`, `webhook`, the `tuner` settings and `honeytokens.inject_html` are accepted in the configuration but do nothing yet.
 
 ## Development
 

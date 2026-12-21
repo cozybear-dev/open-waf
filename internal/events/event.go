@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"openwaf/internal/features"
+	"openwaf/internal/policy"
 )
 
 // Event is one request. It holds shapes and keyed hashes, never values.
@@ -17,9 +18,11 @@ type Event struct {
 	Client  string    `json:"client"`
 	Addr    string    `json:"addr"`
 	Net     string    `json:"net"`
-	Est     bool      `json:"est,omitempty"` // established
-	Stage   int       `json:"stage,omitempty"`
-	Action  string    `json:"action"` // pass, slow, strict, block, decoy or error
+	Est     bool      `json:"est,omitempty"`   // established
+	Trusted bool      `json:"tr,omitempty"`    // from a trusted source
+	Stage   int       `json:"stage,omitempty"` // when the request came in
+	After   int       `json:"after,omitempty"` // and once it was judged
+	Action  string    `json:"action"`          // pass, slow, strict, block, decoy or error
 	Reasons []string  `json:"reasons,omitempty"`
 	Method  string    `json:"method"`
 	Route   string    `json:"route"`
@@ -30,7 +33,9 @@ type Event struct {
 	Amb     []string  `json:"amb,omitempty"`
 	Rules   []int     `json:"rules,omitempty"` // backstop rules that matched
 	Points  int       `json:"points,omitempty"`
-	Policy  int       `json:"policy"`
+
+	Mis    []policy.Mismatch `json:"mis,omitempty"` // how it differed from the baseline
+	Policy int               `json:"policy"`
 }
 
 type Field struct {

@@ -48,6 +48,24 @@ func Read(path string, fn func(*Event) bool) error {
 	}
 }
 
+// Finished lists the segments nothing more will be added to, oldest first.
+func Finished(dir string) ([]string, error) {
+	list, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var out []string
+	for _, e := range list {
+		if _, ok := segmentStart(e.Name()); ok && trimOpen(e.Name()) == e.Name() {
+			out = append(out, e.Name())
+		}
+	}
+	return out, err
+}
+
+// SegmentStart returns when a segment was opened.
+func SegmentStart(name string) time.Time { t, _ := segmentStart(name); return t }
+
 // Find looks up the event behind a reference.
 func Find(dir, ref string) (*Event, error) {
 	at, ok := refTime(ref)

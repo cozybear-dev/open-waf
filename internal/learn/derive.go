@@ -1,0 +1,83 @@
+package learn
+
+import (
+	"openwaf/internal/features"
+	"openwaf/internal/policy"
+)
+
+// Harmless is every group that attacks don't depend on. Rules always allow all
+// of them: refusing the first visitor called Zoë would gain nothing.
+var Harmless = policy.Groups(1<<uint(len(features.Names))-1) &^ policy.Groups(features.Risky)
+
+// Derive returns the strictest rule that fits what real users send, or nil if
+// too little is known. need is the number of people that makes a thing normal.
+func Derive(e *Evidence, need int) *policy.Rule {
+	if !e.All.Enough(need) {
+		return nil
+	}
+	all := e.All.Clients()
+	// One-off visitors matter once they are more than background noise. Where
+	// hardly anyone can be told to be real, that takes less.
+	share := all / 10
+	if e.Clean.Clients() < all/5 {
+		share = all / 50
+	}
+	many := func(s *Support) bool {
+		return s != nil && s.Clients() >= max(fewPeople, share) && s.Nets() >= minNetworks
+	}
+
+	words := e.Kinds[features.Word]
+	text := e.Texts.Some() || (words != nil && words.Enough(need) && words.Clients()*3 >= all)
+	if !text {
+		if many(&e.OtherTexts) {
+			return nil // could be scanners, could be customers; wait
+		}
+		r := &policy.Rule{Neg: e.Negative.Couple(), MaxLen: max(64, 2*e.Longest())}
+		numeric := true
+		for _, t := range []features.Type{features.Bool, features.Int, features.Decimal, features.UUID, features.Date, features.Email, features.Token} {
+			if s := e.Kinds[t]; s != nil && s.Couple() {
+				r.Types = append(r.Types, t)
+				numeric = numeric && (t == features.Bool || t == features.Int || t == features.Decimal)
+			}
+		}
+		if len(r.Types) > 0 {
+			if words != nil && words.Some() {
+				r.Types, numeric = append(r.Types, features.Word), false
+			}
+			if numeric {
+				r.MaxLen = e.Longest() + 2
+			}
+			return r
+		}
+		if words == nil || !words.Some() {
+			return nil
+		}
+	}
+
+	r := &policy.Rule{Allow: Harmless, MaxLen: max(64, 4*e.Longest())}
+	punctuation := 0
+	for i := range features.Names {
+		g := features.Classes(1) << i
+		if g&features.Risky == 0 {
+			continue
+		}
+		s := e.Groups[g]
+		if s != nil && s.Some() && g != features.Apostrophe {
+			punctuation++
+		}
+		switch {
+		case s != nil && s.Enough(need):
+			r.Allow |= policy.Groups(g)
+		case g == features.Apostrophe, s != nil && s.Some(), many(e.OtherGroups[g]):
+			// O'Brien may turn up in any text, and as a newcomer.
+			r.Soft |= policy.Groups(g)
+		}
+	}
+	// Prose uses every sign sooner or later, so judging it by characters would
+	// refuse ordinary comments.
+	sentences := e.Groups[features.Sentence]
+	if sentences != nil && sentences.Some() && (punctuation >= 2 || e.Longest() >= 200) {
+		return &policy.Rule{Free: true, MaxLen: max(1000, 4*e.Longest())}
+	}
+	return r
+}

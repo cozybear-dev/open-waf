@@ -43,7 +43,10 @@ func settle(w *World, vs ...*Visitor) {
 
 func TestOrdinaryUsersAreNeverRefused(t *testing.T) {
 	w := world(t, nil)
-	const users, workers = 200, 8
+	users, workers, enough := 200, 8, 4000
+	if racing {
+		users, enough = 40, 800
+	}
 	var mu sync.Mutex
 	codes := map[int]int{}
 	for visit := range 6 { // twice a day for three days
@@ -64,7 +67,7 @@ func TestOrdinaryUsersAreNeverRefused(t *testing.T) {
 		wg.Wait()
 		w.Advance(12 * time.Hour)
 	}
-	if codes[403]+codes[429]+codes[503] != 0 || codes[200] < 4000 {
+	if codes[403]+codes[429]+codes[503] != 0 || codes[200] < enough {
 		t.Fatalf("statuses: %v", codes)
 	}
 }

@@ -66,6 +66,8 @@ func TestRejects(t *testing.T) {
 		"bad cidr":       {"upstream: http://a\ntrusted_proxies: ['10.0.0.0/99']\n", "trusted_proxies"},
 		"bad on_error":   {"upstream: http://a\non_error: maybe\n", "on_error"},
 		"bad backstop":   {"upstream: http://a\nbackstop: {mode: block}\n", "backstop.mode"},
+		"bad source":     {"upstream: http://a\ntrusted_sources: ['somewhere']\n", "trusted_sources"},
+		"weak secret":    {"upstream: http://a\ntrusted_sources: ['header:X-A=short']\n", "trusted_sources"},
 		"half a TLS set": {"upstream: http://a\ntls: {cert: x}\n", "tls"},
 	} {
 		t.Run(name, func(t *testing.T) {

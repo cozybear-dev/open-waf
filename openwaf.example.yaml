@@ -12,6 +12,14 @@ trusted_proxies: []
 # Serve HTTPS directly. Leave out when a load balancer does it.
 # tls: { cert: "/etc/openwaf/cert.pem", key: "/etc/openwaf/key.pem" }
 
+# Whose requests show what is normal, such as your own tests: addresses, or a
+# header with a secret of at least 12 characters. They count at once and learned
+# rules don't block them.
+trusted_sources: []              # ["192.0.2.10", "header:X-Test-Run=a-long-secret"]
+
+# An OpenAPI 3 file describing your app, used by "openwaf map".
+openapi: ""
+
 # A header that identifies API clients which don't keep cookies.
 identity_header: ""
 
@@ -19,7 +27,8 @@ identity_header: ""
 on_error: open
 
 # The OWASP attack rules. "shadow" records matches. "score" also raises
-# suspicion, up to refusing requests that match while a client is suspect.
+# suspicion, up to refusing requests that match while a client is suspect. "off"
+# skips them.
 backstop: { mode: shadow }
 
 # Disk space for event logs. The oldest go first.

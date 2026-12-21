@@ -1,0 +1,173 @@
+// Package tuner moves learned rules from watching to blocking, checks every
+// step against real traffic, and repairs the ones that turn out wrong.
+package tuner
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"slices"
+	"time"
+
+	"openwaf/internal/features"
+	"openwaf/internal/learn"
+	"openwaf/internal/policy"
+)
+
+// Life is a rule and its history.
+type Life struct {
+	Rule    policy.Rule `json:"rule"`
+	Since   time.Time   `json:"since"`          // in this mode since
+	Born    int         `json:"born"`           // policy version this revision appeared in; 0 until published
+	Thin    bool        `json:"thin,omitempty"` // too little traffic to go further
+	Support int         `json:"support,omitempty"`
+	BlockAt time.Time   `json:"block_at,omitzero"`
+	Trial   time.Time   `json:"trial,omitzero"`    // lenient until then, to see whether the app agrees with the rule
+	NoTrial time.Time   `json:"no_trial,omitzero"` // don't do that again before
+	Tripped time.Time   `json:"tripped,omitzero"`  // paused by the proxy while we had to keep our hands off
+	Checked time.Time   `json:"checked,omitzero"`  // last week's traffic objected then
+	Quiet   time.Time   `json:"quiet,omitzero"`    // the operator has seen what happened before
+	Hold    time.Time   `json:"hold,omitzero"`     // the operator decided; hands off until then
+	Pinned  bool        `json:"pinned,omitempty"`
+	Note    string      `json:"note,omitempty"` // what keeps it from the next step
+}
+
+// Held is a change that needs a person's judgement.
+type Held struct {
+	ID      string              `json:"id"`
+	Rule    string              `json:"rule"`
+	Why     string              `json:"why"`
+	Clients int                 `json:"clients"`
+	Nets    int                 `json:"networks"`
+	Values  []features.Features `json:"values,omitempty"`
+	Since   time.Time           `json:"since"`
+	Last    time.Time           `json:"last"`
+}
+
+// Change is a line in the log.
+type Change struct {
+	At      time.Time `json:"at"`
+	Version int       `json:"version"`
+	Rule    string    `json:"rule,omitempty"`
+	What    string    `json:"what"`
+	Why     string    `json:"why,omitempty"`
+}
+
+type state struct {
+	Frozen   bool                 `json:"frozen,omitempty"`
+	Rules    map[string]*Life     `json:"rules"`
+	Known    map[string][]string  `json:"known,omitempty"`
+	Flags    map[string][]string  `json:"flags,omitempty"`
+	Collapse []string             `json:"collapse,omitempty"`
+	Apart    map[string]time.Time `json:"apart,omitempty"` // paths whose names must not be taken as data until then
+	Held     map[string]*Held     `json:"held,omitempty"`
+	Log      []Change             `json:"log,omitempty"`
+	Trips    time.Time            `json:"trips,omitzero"` // breaker trips dealt with up to here
+	Step     time.Time            `json:"step,omitzero"`
+	Visitors int                  `json:"visitors,omitempty"` // in the last week
+	Need     int                  `json:"need,omitempty"`
+}
+
+func newState() *state {
+	return &state{Rules: map[string]*Life{}, Known: map[string][]string{}, Flags: map[string][]string{}, Held: map[string]*Held{}, Apart: map[string]time.Time{}}
+}
+
+func loadState(path string) (*state, bool, error) {
+	s := newState()
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, false, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, s)
+	}
+	if err != nil {
+		return newState(), false, fmt.Errorf("%s: %w", path, err)
+	}
+	for k, l := range s.Rules {
+		if l == nil {
+			delete(s.Rules, k)
+		}
+	}
+	return s, true, nil
+}
+
+// operator holds what the operator has decided. It has a file of its own, so
+// that it outlives any trouble with the rest.
+type operator struct {
+	Frozen bool     `json:"frozen,omitempty"`
+	Pins   []string `json:"pins,omitempty"`
+}
+
+func (s *state) decided() operator {
+	o := operator{Frozen: s.Frozen}
+	for _, k := range sortedKeys(s.Rules) {
+		if s.Rules[k].Pinned {
+			o.Pins = append(o.Pins, k)
+		}
+	}
+	return o
+}
+
+func (s *state) obey(path string) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	var o operator
+	if err == nil {
+		err = json.Unmarshal(b, &o)
+	}
+	if err != nil {
+		return err
+	}
+	s.Frozen = o.Frozen
+	for k, l := range s.Rules {
+		l.Pinned = slices.Contains(o.Pins, k)
+	}
+	return nil
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err == nil {
+		err = os.WriteFile(path+".tmp", b, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(path+".tmp", path)
+	}
+	return err
+}
+
+// widen returns the rule changed just enough to accept a value.
+func widen(r policy.Rule, f features.Features) policy.Rule {
+	r.Types = slices.Clone(r.Types)
+	for range 4 { // a value can miss in more than one way
+		switch v := r.Check(f); v.Kind {
+		case "type":
+			if !v.Risky && f.Type != features.Text && f.Type != features.URL {
+				r.Types = append(r.Types, f.Type)
+				continue
+			}
+			// It is text after all. Allow the signs seen and no others.
+			r.Types = nil
+			r.Allow = learn.Harmless | policy.Groups(f.Classes&features.Risky)
+			r.MaxLen = max(64, r.MaxLen, 2*f.Len)
+		case "characters":
+			r.Allow |= policy.Groups(f.Classes)
+			r.Soft &^= policy.Groups(f.Classes)
+			if r.Free { // only control characters get here, and those stay out
+				return r
+			}
+		case "negative":
+			r.Neg = true
+		case "length":
+			r.MaxLen = f.Len + max(2, f.Len/2)
+		default:
+			return r
+		}
+	}
+	return r
+}

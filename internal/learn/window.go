@@ -1,0 +1,474 @@
+package learn
+
+import (
+	"math/bits"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"openwaf/internal/features"
+	"openwaf/internal/policy"
+)
+
+const (
+	settle      = 24 * time.Hour // how old an event must be to teach
+	perNetwork  = 3              // clients one network counts for
+	minNetworks = 3
+	minSpan     = 12 * time.Hour
+	fewPeople   = 5  // enough to be real, not enough to be common
+	fewRegulars = 3  // the same for established clients
+	busyClient  = 5  // good requests that make a browser look real
+	manyNames   = 40 // names under one path that make them data
+	maxNetworks = 5000
+	ownNames    = 5       // names under one path that one client can add
+	triedMany   = 3       // kinds of risky value that make a refused client an attacker
+	maxPeople   = 400_000 // beyond this, a shorter time has to do
+)
+
+// Support is the evidence that something is normal: who did it, and when.
+type Support struct {
+	nets        map[uint64][]uint64
+	est         map[uint64]uint64 // established clients and their networks
+	n           int
+	first, last time.Time
+	Trusted     bool // a trusted source did it
+}
+
+func (s *Support) add(c *Person, first, last time.Time) {
+	if s.nets == nil {
+		s.nets, s.est = map[uint64][]uint64{}, map[uint64]uint64{}
+	}
+	if s.first.IsZero() || first.Before(s.first) {
+		s.first = first
+	}
+	if last.After(s.last) {
+		s.last = last
+	}
+	s.Trusted = s.Trusted || c.Trusted
+	if c.Est && len(s.est) < maxNetworks {
+		s.est[c.ID] = c.Net
+	}
+	l, known := s.nets[c.Net]
+	if len(l) >= perNetwork || slices.Contains(l, c.ID) || (!known && len(s.nets) >= maxNetworks) {
+		return
+	}
+	s.nets[c.Net] = append(l, c.ID)
+	s.n++
+}
+
+// Add counts one person at one moment.
+func (s *Support) Add(p *Person, at time.Time) { s.add(p, at, at) }
+
+// Established counts established clients.
+func (s *Support) Established() int { return len(s.est) }
+
+// Clients counts people, at most three from any one network.
+func (s *Support) Clients() int { return s.n }
+
+// Enough is the bar for calling something normal.
+func (s *Support) Enough(need int) bool {
+	return s.Trusted || (s.n >= need && len(s.nets) >= minNetworks && s.last.Sub(s.first) >= minSpan)
+}
+
+// Some is the bar for not treating it as an attack. It always takes several
+// networks, since cookies cost an attacker nothing.
+func (s *Support) Some() bool {
+	return s.Trusted || (s.n >= fewPeople && len(s.nets) >= minNetworks) || s.EstablishedNets() >= fewRegulars
+}
+
+// Couple is the bar for harmless things: more than one person's quirk.
+func (s *Support) Couple() bool { return s.Trusted || (s.n >= 2 && len(s.nets) >= 2) }
+
+// Nets counts networks.
+func (s *Support) Nets() int { return len(s.nets) }
+
+// EstablishedNets counts the networks of established clients.
+func (s *Support) EstablishedNets() int {
+	nets := map[uint64]bool{}
+	for _, n := range s.est {
+		nets[n] = true
+	}
+	return len(nets)
+}
+
+// Evidence is what is known about one field.
+type Evidence struct {
+	All    Support // everyone nothing speaks against
+	Clean  Support // those who behave like real users
+	Kinds  map[features.Type]*Support
+	Texts  Support                       // clean ones who sent more than a single word
+	Groups map[features.Classes]*Support // and the signs they used
+
+	// The same for the rest. One-off visitors are often scanners, so they carry
+	// less weight, but many of them are first-time customers.
+	OtherTexts  Support
+	OtherGroups map[features.Classes]*Support
+
+	Negative Support
+	Secret   bool
+
+	longest map[uint64]int // by network
+	shown   int            // by a trusted source
+}
+
+// Longest is the greatest length that isn't just one network's.
+func (e *Evidence) Longest() int {
+	first, second := 0, 0
+	for _, n := range e.longest {
+		if n > first {
+			first, second = n, first
+		} else if n > second {
+			second = n
+		}
+	}
+	if len(e.longest) == 1 {
+		second = first
+	}
+	return max(second, e.shown)
+}
+
+type RouteEvidence struct {
+	N      int
+	All    Support
+	Fields map[string]*Evidence
+	Flags  map[string]*Support
+}
+
+// Person is a client over the whole window.
+type Person struct {
+	ID, Net uint64
+	Addr    uint64
+	Browser bool // keeps cookies
+	OK      int
+	Est     bool
+	Trusted bool
+	Bad     bool
+	Decoys  []string
+	Tried   []features.Classes
+}
+
+// Hostile reports whether a client has gone through several kinds of attack.
+func (c *Person) Hostile() bool { return len(c.Tried) >= triedMany }
+
+// Clean reports whether a client behaves like a real user.
+func (c *Person) Clean() bool {
+	return !c.Bad && !c.Hostile() && (c.Trusted || c.Est || (c.Browser && c.OK >= busyClient))
+}
+
+// Attacker reports whether there is no doubt left.
+func (c *Person) Attacker() bool {
+	return slices.Contains(c.Decoys, "decoy-cookie") || len(c.Decoys) >= 2
+}
+
+// Miss is a mismatch with a rule, and who caused it.
+type Miss struct {
+	*Person
+	Kind    string
+	Risky   bool
+	Soft    bool
+	Mode    policy.Mode
+	OK      bool
+	Blocked bool
+	T       time.Time
+	F       features.Features
+}
+
+// Result is how a rule has done since it was made.
+type Result struct {
+	N      int
+	Misses []Miss
+}
+
+// Window is the evidence of the last 30 days.
+type Window struct {
+	Weekly   int // active clients in the last 7 days
+	Need     int // clients that make something normal
+	Collapse []string
+	Routes   map[string]*RouteEvidence
+
+	people map[uint64]*Person
+	addrOK map[uint64]int // good requests by address
+	counts map[string]map[int]int
+	misses map[string][]Miss
+}
+
+func id(key string) uint64 {
+	if len(key) < 3 {
+		return 0
+	}
+	n, _ := strconv.ParseUint(key[2:], 16, 64)
+	return n ^ uint64(key[0])*0x9E3779B97F4A7C15
+}
+
+// Real reports whether a client has used the app in earnest. It takes less than
+// Clean, so that newcomers and programs without cookies are heard when a rule
+// refuses them.
+func (w *Window) Real(c *Person) bool {
+	return !c.Bad && !c.Hostile() && (c.Trusted || c.Est || c.OK >= busyClient || w.addrOK[c.Addr] >= 4*busyClient)
+}
+
+// Person returns what is known about a client, or nil.
+func (w *Window) Person(key string) *Person { return w.people[id(key)] }
+
+// Window reads the evidence as of now.
+func (s *Store) Window(now time.Time) (*Window, error) {
+	w := &Window{Routes: map[string]*RouteEvidence{}, people: map[uint64]*Person{}, addrOK: map[uint64]int{}, counts: map[string]map[int]int{}, misses: map[string][]Miss{}}
+	all := slices.SortedFunc(slices.Values(s.periods()), time.Time.Compare)
+	all = slices.DeleteFunc(all, func(at time.Time) bool { return now.Sub(at) > keep || at.After(now) })
+
+	badAddr, active := map[uint64]bool{}, map[uint64]bool{}
+	for i := len(all) - 1; i >= 0; i-- { // newest first
+		at := all[i]
+		if len(w.people) > maxPeople && now.Sub(at) > 7*24*time.Hour {
+			all = all[i+1:]
+			break
+		}
+		var head digestHead
+		var cs []client
+		if s.read(at, 2, &head, &cs) != nil {
+			continue
+		}
+		for _, c := range cs {
+			k := id(c.Key)
+			p := w.people[k]
+			if p == nil {
+				p = &Person{ID: k, Net: id(c.Net), Addr: id(c.Addr), Browser: strings.HasPrefix(c.Key, "c_")}
+				w.people[k] = p
+			}
+			p.OK += c.OK
+			w.addrOK[p.Addr] += c.OK
+			p.Est, p.Trusted, p.Bad = p.Est || c.Est, p.Trusted || c.Trusted, p.Bad || c.Bad
+			for _, d := range c.Decoys {
+				if !slices.Contains(p.Decoys, d) {
+					p.Decoys = append(p.Decoys, d)
+				}
+			}
+			for _, g := range c.Tried {
+				if !slices.Contains(p.Tried, g) {
+					p.Tried = append(p.Tried, g)
+				}
+			}
+			if c.Bad {
+				badAddr[id(c.Addr)] = true
+			}
+			if c.OK > 0 && now.Sub(at) <= 7*24*time.Hour {
+				active[k] = true
+			}
+		}
+	}
+	perNet := map[uint64]int{}
+	for k, p := range w.people {
+		// Someone new at an address that opened bait may well be the same person.
+		if badAddr[p.Addr] && !p.Est && !p.Trusted {
+			p.Bad = true
+		}
+		// Counted as evidence is, so invented visitors can't raise the bar.
+		if active[k] && !p.Bad && perNet[p.Net] < perNetwork {
+			perNet[p.Net]++
+			w.Weekly++
+		}
+	}
+	w.Need = min(50, max(5, (w.Weekly+49)/50))
+
+	// Names under a path are data when many real users see many different ones.
+	// This has to be known before anything can be added up.
+	type names struct {
+		all map[string]bool
+		own map[uint64]int
+		who Support
+	}
+	under := map[string]*names{}
+	data := func(at string) bool {
+		n := under[at]
+		return n != nil && len(n.all) > manyNames && n.who.Enough(w.Need)
+	}
+	w.Collapse = slices.Clone(s.collapse)
+	err := s.each(all, func(d *digest) {
+		for name, r := range d.Routes {
+			if !r.Page {
+				continue
+			}
+			_, shape, _ := strings.Cut(name, " ")
+			at := ""
+			for i, seg := range strings.Split(strings.TrimPrefix(shape, "/"), "/") {
+				if i > 0 && seg != "" && seg[0] != '{' && !s.never[at+"/*"] {
+					n := under[at]
+					if n == nil {
+						n = &names{all: map[string]bool{}, own: map[uint64]int{}}
+						under[at] = n
+					}
+					for ci, h := range r.Clients {
+						p := w.people[id(d.Clients[ci].Key)]
+						if p == nil || !p.Clean() || (!n.all[seg] && n.own[p.ID] >= ownNames) {
+							continue
+						}
+						if !n.all[seg] && len(n.all) <= 2*manyNames {
+							n.all[seg] = true
+							n.own[p.ID]++
+						}
+						from, to := span(d.Start, h)
+						n.who.add(p, from, to)
+					}
+				}
+				if data(at) {
+					seg = "{any}"
+				}
+				at += "/" + seg
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	for at := range under {
+		if data(at) && !slices.Contains(w.Collapse, at+"/*") {
+			w.Collapse = append(w.Collapse, at+"/*")
+		}
+	}
+	slices.Sort(w.Collapse)
+	s.collapse = w.Collapse
+
+	canon := policy.NewCollapser(w.Collapse)
+	err = s.each(all, func(d *digest) { w.count(d, canon, now) })
+	return w, err
+}
+
+// span turns the hours a client was seen in into the first and the last.
+func span(start time.Time, h uint8) (time.Time, time.Time) {
+	if h == 0 {
+		return start, start
+	}
+	return start.Add(time.Duration(bits.TrailingZeros8(h)) * time.Hour), start.Add(time.Duration(7-bits.LeadingZeros8(h)) * time.Hour)
+}
+
+func (s *Store) each(all []time.Time, fn func(*digest)) error {
+	for _, at := range all {
+		d := newDigest(at)
+		if s.read(at, 3, &d.digestHead, &d.Clients, &d.Routes) == nil {
+			fn(d)
+		}
+	}
+	return nil
+}
+
+func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
+	people := make([]*Person, len(d.Clients))
+	for i, c := range d.Clients {
+		people[i] = w.people[id(c.Key)]
+	}
+	teaches := !d.Start.Add(Period).After(now.Add(-settle))
+	for name, r := range d.Routes {
+		method, shape, _ := strings.Cut(name, " ")
+		name = method + " " + canon.Apply(shape)
+		for field, versions := range r.Count {
+			key := name + "|" + field
+			if w.counts[key] == nil {
+				w.counts[key] = map[int]int{}
+			}
+			for v, n := range versions {
+				w.counts[key][v] += n
+			}
+		}
+		for key, list := range r.Misses {
+			for _, m := range list {
+				if p := people[m.C]; p != nil {
+					w.misses[key] = append(w.misses[key], Miss{p, m.Kind, m.Risky, m.Soft, m.Mode, m.OK, m.Blocked, m.T, m.F})
+				}
+			}
+		}
+		if !teaches || r.N == 0 {
+			continue
+		}
+		re := w.Routes[name]
+		if re == nil {
+			re = &RouteEvidence{Fields: map[string]*Evidence{}, Flags: map[string]*Support{}}
+			w.Routes[name] = re
+		}
+		re.N += r.N
+		for ci, h := range r.Clients {
+			if p := people[ci]; p != nil && !p.Bad && !p.Hostile() {
+				from, to := span(d.Start, h)
+				re.All.add(p, from, to)
+			}
+		}
+		for fl, list := range r.Flags {
+			for _, ci := range list {
+				if p := people[ci]; p != nil && p.Clean() {
+					support(re.Flags, fl).add(p, d.Start, d.Start)
+				}
+			}
+		}
+		for field, who := range r.Fields {
+			e := re.Fields[field]
+			if e == nil {
+				e = &Evidence{Kinds: map[features.Type]*Support{}, Groups: map[features.Classes]*Support{}, OtherGroups: map[features.Classes]*Support{}, longest: map[uint64]int{}}
+				re.Fields[field] = e
+			}
+			for ci, s := range who {
+				if p := people[ci]; p != nil && !p.Bad && !p.Hostile() {
+					from, to := span(d.Start, s.Hours)
+					e.add(p, s, from, to)
+				}
+			}
+		}
+	}
+}
+
+func support[K comparable](m map[K]*Support, k K) *Support {
+	s := m[k]
+	if s == nil {
+		s = &Support{}
+		m[k] = s
+	}
+	return s
+}
+
+func (e *Evidence) add(p *Person, s *seen, from, to time.Time) {
+	if s.Types&typeBit(features.Secret) != 0 {
+		e.Secret = true
+		return
+	}
+	e.All.add(p, from, to)
+	for i, t := range features.Types {
+		if s.Types&(1<<i) != 0 {
+			support(e.Kinds, t).add(p, from, to)
+		}
+	}
+	if s.Neg {
+		e.Negative.add(p, from, to)
+	}
+	if p.Trusted {
+		e.shown = max(e.shown, s.Max)
+	}
+	if _, known := e.longest[p.Net]; known || len(e.longest) < maxNetworks {
+		e.longest[p.Net] = max(e.longest[p.Net], s.Max)
+	}
+	texts, groups := &e.OtherTexts, e.OtherGroups
+	if p.Clean() {
+		e.Clean.add(p, from, to)
+		texts, groups = &e.Texts, e.Groups
+	}
+	if s.Types&(typeBit(features.Text)|typeBit(features.URL)) != 0 {
+		texts.add(p, from, to)
+	}
+	for g := s.Groups & (features.Risky | features.Sentence); g != 0; g &= g - 1 {
+		support(groups, g&-g).add(p, from, to)
+	}
+}
+
+// Result returns how a revision of a rule has done, counting requests from the
+// policy version it first appeared in.
+func (w *Window) Result(rule string, rev, since int) Result {
+	res := Result{Misses: w.misses[rule+"#"+strconv.Itoa(rev)]}
+	route, field, _ := strings.Cut(rule, "|")
+	if field == "params" || field == "path" {
+		field = ""
+	}
+	for v, n := range w.counts[route+"|"+field] {
+		if v >= since {
+			res.N += n
+		}
+	}
+	return res
+}

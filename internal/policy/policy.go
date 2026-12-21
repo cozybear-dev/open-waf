@@ -19,6 +19,16 @@ type Policy struct {
 	Decoys      []string    `json:"decoys,omitempty"`       // paths nobody has a reason to open
 	DecoyCookie string      `json:"decoy_cookie,omitempty"` // name of a cookie nobody has a reason to change
 	Exclusions  []Exclusion `json:"exclusions,omitempty"`
+
+	Routes   map[string]*Route `json:"routes,omitempty"`   // "GET /orders/{int}"
+	Collapse []string          `json:"collapse,omitempty"` // "/users/*": the names there are data, not pages
+
+	root     *node
+	collapse Collapser
+
+	// The same with addresses reduced to what most apps look at.
+	loose         *node
+	looseCollapse Collapser
 }
 
 // Exclusion switches off one backstop rule on one route.
@@ -52,6 +62,26 @@ var (
 	reCookie = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
+// Rules lists every rule by name, such as "GET /search|query:page".
+func (p *Policy) Rules() map[string]Rule {
+	out := map[string]Rule{}
+	for name, r := range p.Routes {
+		for f, rule := range r.Fields {
+			out[name+"|"+f] = *rule
+		}
+		if r.Params != nil {
+			out[name+"|params"] = *r.Params
+		}
+		if r.Path != nil {
+			out[name+"|path"] = *r.Path
+		}
+	}
+	return out
+}
+
+// Valid checks a policy that was put together in memory and makes it ready.
+func (p *Policy) Valid() error { return p.validate() }
+
 func (p *Policy) validate() error {
 	if p.Version < 1 {
 		return errors.New("version must be 1 or more")
@@ -72,7 +102,7 @@ func (p *Policy) validate() error {
 			return fmt.Errorf("exclusion of rule %d must name a rule and a route", e.Rule)
 		}
 	}
-	return nil
+	return p.prepare()
 }
 
 // Store holds the policy in force.

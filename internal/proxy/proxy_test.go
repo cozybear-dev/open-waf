@@ -393,14 +393,14 @@ func TestStalledUploadIsCutOff(t *testing.T) {
 func TestSlowSteadyUploadSurvives(t *testing.T) {
 	t.Parallel()
 	p, _ := setup(t, shop)
-	p.bodyIdle = 300 * time.Millisecond
+	p.bodyIdle = time.Second
 	front := httptest.NewServer(p)
 	defer front.Close()
 	pr, pw := io.Pipe()
 	go func() {
 		for range 8 {
 			pw.Write([]byte(strings.Repeat("a", 4096)))
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(250 * time.Millisecond) // twice the limit in all
 		}
 		pw.Close()
 	}()

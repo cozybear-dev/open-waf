@@ -37,6 +37,57 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestTunerCommands(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<form action="/search"><input name="q"></form>`)
+	}))
+	defer app.Close()
+	data := t.TempDir()
+	api := filepath.Join(data, "api.yaml")
+	os.WriteFile(api, []byte("openapi: 3.0.0\npaths: {/search: {get: {parameters: [{name: page, in: query, schema: {type: integer}}]}}}\n"), 0o600)
+	f := filepath.Join(t.TempDir(), "w.yaml")
+	os.WriteFile(f, fmt.Appendf(nil, "upstream: %s\ndata_dir: %s\nopenapi: %s\n", app.URL, data, api), 0o600)
+
+	if code, out := cli("status", "-c", f); code != 0 || !strings.Contains(out, "has not run yet") {
+		t.Errorf("status before anything ran: %d %s", code, out)
+	}
+	if code, out := cli("map", "-c", f); code != 0 || !strings.Contains(out, "2 inputs, 1 of them") {
+		t.Fatalf("map: %d %s", code, out)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	exit := make(chan int, 1)
+	go func() { exit <- run(ctx, []string{"tuner", "-c", f}, io.Discard, io.Discard) }()
+	defer func() { stop(); <-exit }()
+
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"freeze"}, 0, "stay as they are"},
+		{[]string{"status"}, 0, "frozen by you"},
+		{[]string{"unfreeze"}, 0, "may change"},
+		{[]string{"policy", "list"}, 0, "whole numbers"},
+		{[]string{"policy", "log"}, 0, "declared in openapi"},
+		{[]string{"policy", "pin", "GET", "/search|query:page"}, 0, "Done"},
+		{[]string{"policy", "list"}, 0, "pinned"},
+		{[]string{"policy", "diff", "1"}, 0, ""},
+		{[]string{"policy", "diff", "99"}, 1, "not in the history"},
+		{[]string{"policy", "rollback", "99"}, 1, "not in the history"},
+		{[]string{"policy", "rollback", "x"}, 1, "number"},
+		{[]string{"policy", "accept", "abcd"}, 1, "nothing is waiting"},
+		{[]string{"policy", "pin", "GET /x|query:y"}, 1, "no rule"},
+		{[]string{"policy"}, 1, "openwaf policy list"},
+		{[]string{"status"}, 0, "Rules"},
+	} {
+		args := append([]string{c.args[0], "-c", f}, c.args[1:]...)
+		if code, out := cli(args...); code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%v: %d %s", c.args, code, out)
+		}
+	}
+}
+
 func freePort(t *testing.T) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

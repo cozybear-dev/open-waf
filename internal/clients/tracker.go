@@ -307,7 +307,11 @@ func (t *Tracker) decide(id Identity, now time.Time) Decision {
 	if own != nil {
 		d = Decision{Stage: own.stage(now), Established: own.established(now), Until: own.Until, Reasons: own.Reasons}
 	}
-	if addr := t.m[id.Addr]; addr != nil && !d.Established {
+	if addr := t.m[id.Addr]; addr != nil && !d.Established && id.Kind == "token" && addr.established(now) {
+		// Programs often use a new token every hour, so their address speaks for
+		// them. Their own record still counts against them.
+		d = Decision{Stage: max(d.Stage, addr.stage(now)), Established: true, Until: addr.Until, Reasons: addr.Reasons}
+	} else if addr != nil && !d.Established {
 		if s := addr.stage(now); s > d.Stage || (s == d.Stage && addr.Until.After(d.Until)) {
 			d.Stage, d.Until, d.Reasons = s, addr.Until, addr.Reasons
 		}
