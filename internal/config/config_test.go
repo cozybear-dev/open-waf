@@ -46,7 +46,6 @@ tuner:
   ai: claude
   model: claude-opus-5-6
   monthly_budget_usd: 20
-  raw_samples: attackers
 webhook: ""
 `)
 	if err != nil {
@@ -68,6 +67,8 @@ func TestRejects(t *testing.T) {
 		"bad backstop":   {"upstream: http://a\nbackstop: {mode: block}\n", "backstop.mode"},
 		"bad source":     {"upstream: http://a\ntrusted_sources: ['somewhere']\n", "trusted_sources"},
 		"weak secret":    {"upstream: http://a\ntrusted_sources: ['header:X-A=short']\n", "trusted_sources"},
+		"unknown AI":     {"upstream: http://a\ntuner: {ai: skynet}\n", "tuner.ai"},
+		"no command":     {"upstream: http://a\ntuner: {ai: command}\n", "tuner.command"},
 		"half a TLS set": {"upstream: http://a\ntls: {cert: x}\n", "tls"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 // charges the client, and returns a refusal if a rule in block mode says so.
 func (p *Proxy) judge(c *call, r *http.Request, in *request.Parsed, d *clients.Decision) *refusal {
 	route, mis := c.pol.Check(r.Method, in.Route, c.values, in.Ambiguities, c.others...)
+	mis = append(mis, c.pol.Matches(c.now, route, c.values)...)
 	if route != "" && d.Established {
 		p.breaker.Seen(route, c.id.Key, c.now)
 	}

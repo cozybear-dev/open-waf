@@ -45,6 +45,7 @@ type digest struct {
 	digestHead
 	Clients []client          `json:"clients"`
 	Routes  map[string]*route `json:"routes"` // by method and shape
+	Lost    map[string][]int  `json:"lost"`   // addresses the app didn't know, with some of those who asked
 
 	byKey map[string]int
 	added map[string]int // new fields by route and client
@@ -79,6 +80,14 @@ type route struct {
 	Count   map[string]map[int]int   `json:"v,omitempty"` // requests per field and policy version; "" is the route itself
 	Flags   map[string][]int         `json:"o,omitempty"`
 	Misses  map[string][]miss        `json:"m,omitempty"` // by rule and revision
+	Hits    []hit                    `json:"k,omitempty"` // requests that tripped the attack rules
+}
+
+type hit struct {
+	C     int               `json:"c"`
+	Rules []int             `json:"r"`
+	Field string            `json:"f,omitempty"`
+	F     features.Features `json:"v"`
 }
 
 type seen struct {
@@ -102,7 +111,7 @@ type miss struct {
 }
 
 func newDigest(start time.Time) *digest {
-	return &digest{digestHead: digestHead{start, map[string][]time.Time{}}, Routes: map[string]*route{}, byKey: map[string]int{}, added: map[string]int{}}
+	return &digest{digestHead: digestHead{start, map[string][]time.Time{}}, Routes: map[string]*route{}, Lost: map[string][]int{}, byKey: map[string]int{}, added: map[string]int{}}
 }
 
 func (d *digest) client(e *events.Event) int {
@@ -134,12 +143,15 @@ func (d *digest) add(e *events.Event, shape string) {
 	if ok {
 		c.OK++
 	}
+	if e.Status == 404 || e.Status == 410 {
+		d.lost(strings.ToLower(shape), ci)
+	}
 	// Only answers the app was happy with teach, and only from clients nothing
 	// serious speaks against. Stage 1 takes no more than a few new parameters,
 	// which is just what a new version of the app looks like. The attack rules misjudge some honest text, so they don't
 	// silence someone who is established.
 	teaches := ok && (e.Trusted || (e.Stage <= 1 && (e.Points < 5 || e.Est)))
-	if !teaches && len(e.Mis) == 0 {
+	if !teaches && len(e.Mis) == 0 && len(e.Rules) == 0 {
 		return
 	}
 	name := e.Method + " " + shape
@@ -154,12 +166,16 @@ func (d *digest) add(e *events.Event, shape string) {
 	for _, m := range e.Mis {
 		key := fmt.Sprintf("%s#%d", m.Rule, m.Rev)
 		what := miss{ci, m.Kind, m.Risky, m.Soft, m.Mode, ok, e.Action == "baseline", e.T, culprit(e, m.Rule)}
-		if d.room(r.Misses[key], ci) {
+		if list := r.Misses[key]; d.room(len(list), func(i int) int { return list[i].C }, ci) {
 			r.Misses[key] = append(r.Misses[key], what)
 		}
-		if what.Blocked && m.Risky && !m.Soft && !slices.Contains(c.Tried, what.F.Classes) && len(c.Tried) < 5 {
+		if what.Blocked && m.Risky && !m.Soft && m.Kind != "pattern" && !slices.Contains(c.Tried, what.F.Classes) && len(c.Tried) < 5 {
 			c.Tried = append(c.Tried, what.F.Classes)
 		}
+	}
+	if len(e.Rules) > 0 && d.room(len(r.Hits), func(i int) int { return r.Hits[i].C }, ci) {
+		field, f := riskiest(e)
+		r.Hits = append(r.Hits, hit{ci, slices.Compact(slices.Sorted(slices.Values(e.Rules))), field, f})
 	}
 	if !teaches {
 		return
@@ -223,6 +239,18 @@ func isText(shape, at string) bool {
 
 func typeBit(t features.Type) uint16 { return 1 << max(0, slices.Index(features.Types, t)) }
 
+// riskiest finds the value that most likely tripped an attack rule.
+func riskiest(e *events.Event) (name string, out features.Features) {
+	for i := range e.Fields {
+		f := &e.Fields[i]
+		if f.Loc != "file" && (out.Type == "" || (f.Risky && !out.Risky) || (f.Risky == out.Risky && f.Len > out.Len)) {
+			name, out = f.Loc+":"+f.Name, f.Features
+		}
+	}
+	out.Hash = ""
+	return name, out
+}
+
 // culprit finds the value a mismatch is about: the riskiest, then the longest.
 func culprit(e *events.Event, rule string) (out features.Features) {
 	_, field, _ := strings.Cut(rule, "|")
@@ -240,14 +268,39 @@ func culprit(e *events.Event, rule string) (out features.Features) {
 	return out
 }
 
+// lost notes who asked for an address that isn't there. If real visitors do, a
+// link is broken somewhere, and the address is no bait.
+func (d *digest) lost(at string, ci int) {
+	l, known := d.Lost[at]
+	if slices.Contains(l, ci) {
+		return
+	}
+	if !known && len(d.Lost) >= maxRoutes {
+		for k, who := range d.Lost {
+			if !slices.ContainsFunc(who, func(i int) bool { return d.Clients[i].Est }) {
+				delete(d.Lost, k)
+				break
+			}
+		}
+		if len(d.Lost) >= maxRoutes {
+			return
+		}
+	}
+	if len(l) < 5 {
+		d.Lost[at] = append(l, ci)
+	} else if i := slices.IndexFunc(l, func(i int) bool { return !d.Clients[i].Est }); i >= 0 && d.Clients[ci].Est {
+		l[i] = ci
+	}
+}
+
 // room decides whether another mismatch is worth noting. Nobody gets to fill
 // the list alone, and strangers leave half of it to established clients.
-func (d *digest) room(list []miss, ci int) bool {
+func (d *digest) room(n int, client func(int) int, ci int) bool {
 	me := &d.Clients[ci]
 	mine, near, strangers := 0, 0, 0
-	for _, m := range list {
-		o := &d.Clients[m.C]
-		if m.C == ci {
+	for i := range n {
+		o := &d.Clients[client(i)]
+		if client(i) == ci {
 			mine++
 		}
 		if o.Net == me.Net {
@@ -257,7 +310,7 @@ func (d *digest) room(list []miss, ci int) bool {
 			strangers++
 		}
 	}
-	return mine < missEach && near < missPerNet && len(list) < 2*maxMisses && (me.Est || strangers < maxMisses)
+	return mine < missEach && near < missPerNet && n < 2*maxMisses && (me.Est || strangers < maxMisses)
 }
 
 // dropField makes room by dropping a field only one stranger has sent.
@@ -364,7 +417,7 @@ func (s *Store) periods() (out []time.Time) {
 	return out
 }
 
-// A digest file holds its head, its clients and its routes on three lines, so
+// A digest file holds its head, its clients, its routes and the lost on lines, so
 // the first parts can be read without the rest.
 func (s *Store) read(at time.Time, lines int, into ...any) error {
 	f, err := os.Open(s.path(at))
@@ -380,6 +433,9 @@ func (s *Store) read(at time.Time, lines int, into ...any) error {
 	in := bufio.NewReaderSize(z, 1<<16)
 	for i := range lines {
 		line, err := in.ReadBytes('\n')
+		if err == io.EOF && i == 3 {
+			return nil // written before there was a fourth line
+		}
 		if err != nil {
 			return errors.Join(io.ErrUnexpectedEOF, err)
 		}
@@ -395,7 +451,7 @@ func (s *Store) load(at time.Time) *digest {
 		return d
 	}
 	d := newDigest(at)
-	if err := s.read(at, 3, &d.digestHead, &d.Clients, &d.Routes); err != nil {
+	if err := s.read(at, 4, &d.digestHead, &d.Clients, &d.Routes, &d.Lost); err != nil {
 		d = newDigest(at)
 	}
 	for i, c := range d.Clients {
@@ -413,7 +469,7 @@ func (s *Store) save(d *digest) error {
 	}
 	z, _ := zstd.NewWriter(f, zstd.WithEncoderConcurrency(1))
 	enc := json.NewEncoder(z)
-	err = errors.Join(enc.Encode(d.digestHead), enc.Encode(d.Clients), enc.Encode(d.Routes), z.Close(), f.Close())
+	err = errors.Join(enc.Encode(d.digestHead), enc.Encode(d.Clients), enc.Encode(d.Routes), enc.Encode(d.Lost), z.Close(), f.Close())
 	if err == nil {
 		err = os.Rename(tmp, s.path(d.Start))
 	}

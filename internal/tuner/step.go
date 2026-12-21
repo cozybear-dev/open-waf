@@ -65,7 +65,7 @@ func (t *Tuner) Step() error {
 		t.warn("the map of the app is unreadable", err)
 	}
 	t.mu.Lock()
-	t.store.Collapse(union(t.st.Collapse, m.Collapse), t.apart(now))
+	t.store.Collapse(union(union(t.st.Collapse, m.Collapse), t.st.Merged), t.apart(now))
 	t.mu.Unlock()
 	if _, err := t.store.Ingest(t.eventsDir()); err != nil {
 		return fmt.Errorf("reading events: %w", err)
@@ -80,16 +80,28 @@ func (t *Tuner) Step() error {
 		return fmt.Errorf("paused rules: %w", err)
 	}
 
-	ready, big, err := t.decide(w, m, brk, now)
-	if err != nil || len(ready)+len(big) == 0 {
+	todo, err := t.decide(w, m, brk, now)
+	if err != nil {
 		return err
 	}
-	objections, err := t.replay(w, ready)
+	defer t.report(w, now)
+	if todo.empty() {
+		return nil
+	}
+	objections, err := t.replay(w, todo.ready)
+	if err != nil {
+		return err
+	}
+	against, err := t.refusals(w, todo.next)
+	if err != nil {
+		return err
+	}
+	seen, err := t.sightings(w, todo.patterns)
 	if err != nil {
 		return err
 	}
 	veto := map[string]bool{}
-	for key, c := range big {
+	for key, c := range todo.big {
 		veto[key] = t.letsAttackersIn(w, key, c.old, c.next)
 	}
 
@@ -98,6 +110,7 @@ func (t *Tuner) Step() error {
 	if t.st.Frozen {
 		return nil // meanwhile
 	}
+	ready, big := todo.ready, todo.big
 	unchanged := func(key string, rev int) *Life {
 		if l := t.st.Rules[key]; l != nil && l.Rule.Rev == rev && !t.handsOff(l, now) {
 			return l
@@ -128,8 +141,20 @@ func (t *Tuner) Step() error {
 		}
 		t.accept(key, l, c.who.values, fmt.Sprintf("regular visitors in %d networks send it", c.who.Nets()))
 	}
+	t.finishTrials(w, todo.next, against, now)
+	t.startPatterns(todo.patterns, seen, now)
 	return t.publish()
 }
+
+// work is what a step still has to read a week of events for.
+type work struct {
+	ready    map[string]policy.Rule    // to block from now on
+	big      map[string]bigChange      // to accept more
+	next     map[string]policy.Rule    // stricter ones to replace the rule in force
+	patterns map[string]policy.Pattern // temporary ones, by proposal
+}
+
+func (w work) empty() bool { return len(w.ready)+len(w.big)+len(w.next)+len(w.patterns) == 0 }
 
 // bigChange is a risky change that many regulars ask for. It still has to be
 // checked against known attackers.
@@ -140,21 +165,22 @@ type bigChange struct {
 
 // decide does everything that needs no further reading, and returns the rules
 // ready to block and the big changes, for which it does.
-func (t *Tuner) decide(w *learn.Window, m *mapper.Result, brk breaker.File, now time.Time) (map[string]policy.Rule, map[string]bigChange, error) {
+func (t *Tuner) decide(w *learn.Window, m *mapper.Result, brk breaker.File, now time.Time) (work, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.st.Step, t.st.Visitors, t.st.Need = now, w.Weekly, w.Need
 	if t.st.Frozen {
-		return nil, nil, t.save()
+		return work{}, t.save()
 	}
 	t.trips(brk, now)
-	t.collapse(w.Collapse)
+	t.collapse(t.harmlessMerges(w, now))
 	t.learn(w, now)
 	t.declared(m, now)
 	t.prune()
-	big := t.mend(w, now)
-	ready := t.promote(w, now, now.Before(brk.Release))
-	return ready, big, t.publish()
+	todo := work{big: t.mend(w, now), patterns: t.consider(w, now)}
+	todo.next = t.tryNext(w, now)
+	todo.ready = t.promote(w, now, now.Before(brk.Release))
+	return todo, t.publish()
 }
 
 // apart lists the paths whose names must not be taken as data, because the
@@ -225,6 +251,22 @@ func (t *Tuner) goEasy(key string, l *Life, now time.Time, d time.Duration, why 
 	l.Born = 0
 	l.Trial, l.NoTrial, l.Tripped, l.Note = now.Add(d), now.Add(max(d, 7*day)), time.Time{}, ""
 	t.note(key, fmt.Sprintf("going easy on harmless things for %d days", d/day), why)
+}
+
+// harmlessMerges leaves out those that would loosen a rule in use. What was
+// learned as if the pages were one is then ignored this once.
+func (t *Tuner) harmlessMerges(w *learn.Window, now time.Time) (out []string) {
+	for _, at := range w.Collapse {
+		if !slices.Contains(t.st.Collapse, at) {
+			if why := t.mergeHurts(w, at, false); why != "" {
+				t.st.Apart[at] = now.Add(ban)
+				t.note("", "keeping the pages under "+strings.TrimSuffix(at, "/*")+" apart", why)
+				continue
+			}
+		}
+		out = append(out, at)
+	}
+	return out
 }
 
 // collapse moves the rules of pages that turn out to be one and the same kind.
@@ -320,7 +362,7 @@ func (t *Tuner) learn(w *learn.Window, now time.Time) {
 			}
 			next, risky := merge(l.Rule, *r)
 			switch {
-			case same(next, l.Rule):
+			case same(next, l.Rule), l.Tight: // made stricter on purpose
 			case !risky:
 				l.Rule = next // harmless, so the count goes on
 				t.note(key, "accepts a little more", "real visitors send it")
@@ -445,6 +487,20 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 			t.endTrial(w, key, l, res, now)
 			continue
 		}
+		if l.Was != nil {
+			// The AI had this rule made stricter. Two real visitors who were fine
+			// with the old one are enough to go back.
+			hurt := map[uint64]bool{}
+			for _, m := range res.Misses {
+				if m.T.After(l.Quiet) && w.Real(m.Person) && l.Rule.Check(m.F).Kind != "" && l.Was.Rule.Check(m.F).Kind == "" {
+					hurt[m.ID] = true
+				}
+			}
+			if len(hurt) >= 2 {
+				t.takeBack(key, l, fmt.Sprintf("%d real visitors sent what the stricter rule refuses", len(hurt)))
+				continue
+			}
+		}
 		var harmless, risky, shown crowd
 		for _, m := range res.Misses {
 			if m.Soft || !m.T.After(l.Quiet) || l.Rule.Check(m.F).Kind == "" {
@@ -554,13 +610,14 @@ func (t *Tuner) endTrial(w *learn.Window, key string, l *Life, res learn.Result,
 	t.note(key, "fully in force again", why)
 }
 
-// objection says why a rule shouldn't move on, going by how it has done.
-func (t *Tuner) objection(l *Life, res learn.Result) string {
+// objection says why a rule shouldn't move on, going by how it has done. It
+// also returns who sent what the rule calls risky.
+func objection(r policy.Rule, res learn.Result) (string, *learn.Support) {
 	n := 0
 	var likely, others learn.Support
-	content := len(l.Rule.Types) > 0 || l.Rule.Allow != 0 || l.Rule.Free
+	content := len(r.Types) > 0 || r.Allow != 0 || r.Free
 	for _, m := range res.Misses {
-		if m.Soft || !m.OK || !m.Clean() || (content && l.Rule.Check(m.F).Kind == "") {
+		if m.Soft || !m.OK || !m.Clean() || (content && r.Check(m.F).Kind == "") {
 			continue
 		}
 		if m.Risky {
@@ -571,12 +628,12 @@ func (t *Tuner) objection(l *Life, res learn.Result) string {
 		others.Add(m.Person, m.T)
 	}
 	switch {
-	case likely.Some():
-		return "real visitors send what it would refuse"
 	case others.Couple() && n*oneIn > res.N, others.EstablishedNets() >= 3:
-		return "it would refuse harmless requests"
+		return "it would refuse harmless requests", nil
+	case likely.Some():
+		return "real visitors send what it would refuse", &likely
 	}
-	return ""
+	return "", &likely
 }
 
 // promote moves rules that have proven themselves one step further, and returns
@@ -593,7 +650,7 @@ func (t *Tuner) promote(w *learn.Window, now time.Time, releasing bool) map[stri
 		switch l.Rule.Mode {
 		case policy.Shadow:
 			if field != "params" { // links with new parameters are normal
-				if l.Note = t.objection(l, res); l.Note != "" {
+				if l.Note, _ = objection(l.Rule, res); l.Note != "" {
 					continue
 				}
 			}
@@ -621,7 +678,7 @@ func (t *Tuner) promote(w *learn.Window, now time.Time, releasing bool) map[stri
 			if now.Sub(l.Checked) < day {
 				continue // the note says why
 			}
-			if l.Note = t.objection(l, res); l.Note == "" {
+			if l.Note, _ = objection(l.Rule, res); l.Note == "" {
 				ready[key] = l.Rule
 			}
 		}
@@ -629,13 +686,8 @@ func (t *Tuner) promote(w *learn.Window, now time.Time, releasing bool) map[stri
 	return ready
 }
 
-// each runs through the last week's events of the given rules' routes.
-func (t *Tuner) each(rules map[string]policy.Rule, fn func(key string, r *policy.Rule, e *events.Event, f *events.Field)) error {
-	byRoute := map[string][]string{}
-	for key := range rules {
-		route, _ := split(key)
-		byRoute[route] = append(byRoute[route], key)
-	}
+// week runs through the last week's events, with the page each belongs to.
+func (t *Tuner) week(fn func(page string, e *events.Event)) error {
 	t.mu.Lock()
 	canon := policy.NewCollapser(t.st.Collapse)
 	t.mu.Unlock()
@@ -648,19 +700,34 @@ func (t *Tuner) each(rules map[string]policy.Rule, fn func(key string, r *policy
 			continue
 		}
 		events.Read(filepath.Join(t.eventsDir(), seg), func(e *events.Event) bool {
-			for _, key := range byRoute[e.Method+" "+canon.Apply(e.Route)] {
-				_, field := split(key)
-				r := rules[key]
-				for i := range e.Fields {
-					if f := &e.Fields[i]; f.Loc+":"+f.Name == field {
-						fn(key, &r, e, f)
-					}
-				}
-			}
+			fn(e.Method+" "+canon.Apply(e.Route), e)
 			return true
 		})
 	}
 	return nil
+}
+
+// each runs through the last week's values of the given rules' fields.
+func (t *Tuner) each(rules map[string]policy.Rule, fn func(key string, r *policy.Rule, e *events.Event, f *events.Field)) error {
+	if len(rules) == 0 {
+		return nil
+	}
+	byRoute := map[string][]string{}
+	for key := range rules {
+		route, _ := split(key)
+		byRoute[route] = append(byRoute[route], key)
+	}
+	return t.week(func(page string, e *events.Event) {
+		for _, key := range byRoute[page] {
+			_, field := split(key)
+			r := rules[key]
+			for i := range e.Fields {
+				if f := &e.Fields[i]; f.Loc+":"+f.Name == field {
+					fn(key, &r, e, f)
+				}
+			}
+		}
+	})
 }
 
 // replay checks rules against last week's traffic, request by request. It

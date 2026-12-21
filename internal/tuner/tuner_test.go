@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -659,6 +660,21 @@ func TestCommandsDoNotWaitForAStep(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("freeze waited for the step to finish")
+	}
+}
+
+// A password has no shape to learn, but it still belongs to its form.
+func TestPasswordsAreKnownFields(t *testing.T) {
+	s := newSite(t)
+	for range 8 {
+		for n := range 60 {
+			s.send(n, "POST", "/login", "form:password", "hunter2")
+		}
+		s.step(6 * time.Hour)
+	}
+	r := s.pol.Current().Routes["POST /login"]
+	if r == nil || !slices.Contains(r.Known, "form:password") || r.Fields["form:password"] != nil {
+		t.Errorf("%+v", r)
 	}
 }
 

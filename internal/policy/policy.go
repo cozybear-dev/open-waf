@@ -23,6 +23,8 @@ type Policy struct {
 	Routes   map[string]*Route `json:"routes,omitempty"`   // "GET /orders/{int}"
 	Collapse []string          `json:"collapse,omitempty"` // "/users/*": the names there are data, not pages
 
+	Temporary []Pattern `json:"temporary,omitempty"`
+
 	root     *node
 	collapse Collapser
 
@@ -48,9 +50,11 @@ func Default() *Policy {
 	}
 }
 
+// Excluded reports whether an attack rule is switched off for an address.
 func (p *Policy) Excluded(rule int, route string) bool {
+	route = p.collapse.Apply(route)
 	for _, e := range p.Exclusions {
-		if e.Rule == rule && e.Route == route {
+		if e.Rule == rule && p.collapse.Apply(e.Route) == route {
 			return true
 		}
 	}
@@ -96,6 +100,14 @@ func (p *Policy) validate() error {
 	}
 	if c := p.DecoyCookie; c != "" && (!reCookie.MatchString(c) || strings.HasPrefix(c, "__")) {
 		return fmt.Errorf("decoy_cookie %q is not usable", c)
+	}
+	if len(p.Temporary) > maxPatterns {
+		return fmt.Errorf("more than %d temporary rules", maxPatterns)
+	}
+	for i := range p.Temporary {
+		if err := p.Temporary[i].validate(); err != nil {
+			return err
+		}
 	}
 	for _, e := range p.Exclusions {
 		if e.Rule < 1 || !strings.HasPrefix(e.Route, "/") {

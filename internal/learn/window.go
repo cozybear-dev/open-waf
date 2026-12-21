@@ -24,6 +24,7 @@ const (
 	ownNames    = 5       // names under one path that one client can add
 	triedMany   = 3       // kinds of risky value that make a refused client an attacker
 	maxPeople   = 400_000 // beyond this, a shorter time has to do
+	maxHits     = 50_000
 )
 
 // Support is the evidence that something is normal: who did it, and when.
@@ -95,6 +96,7 @@ func (s *Support) EstablishedNets() int {
 // Evidence is what is known about one field.
 type Evidence struct {
 	All    Support // everyone nothing speaks against
+	Real   Support // those who have used the app in earnest
 	Clean  Support // those who behave like real users
 	Kinds  map[features.Type]*Support
 	Texts  Support                       // clean ones who sent more than a single word
@@ -131,6 +133,7 @@ func (e *Evidence) Longest() int {
 type RouteEvidence struct {
 	N      int
 	All    Support
+	Real   Support // those who have used the app in earnest
 	Fields map[string]*Evidence
 	Flags  map[string]*Support
 }
@@ -174,6 +177,18 @@ type Miss struct {
 	F       features.Features
 }
 
+// Hit is a request that tripped attack rules.
+type Hit struct {
+	Page string
+	*Person
+	Rules []int
+	Field string
+	F     features.Features
+}
+
+// Names is how many different names real visitors use under a path.
+type Names struct{ Names, Visitors int }
+
 // Result is how a rule has done since it was made.
 type Result struct {
 	N      int
@@ -186,11 +201,15 @@ type Window struct {
 	Need     int // clients that make something normal
 	Collapse []string
 	Routes   map[string]*RouteEvidence
+	Hits     []Hit
+	Names    map[string]Names // by path
+	Bait     map[string]int   // visitors caught, by path
 
-	people map[uint64]*Person
-	addrOK map[uint64]int // good requests by address
-	counts map[string]map[int]int
-	misses map[string][]Miss
+	visited map[string]bool // addresses, in lower case, that real visitors asked for
+	people  map[uint64]*Person
+	addrOK  map[uint64]int // good requests by address
+	counts  map[string]map[int]int
+	misses  map[string][]Miss
 }
 
 func id(key string) uint64 {
@@ -213,7 +232,7 @@ func (w *Window) Person(key string) *Person { return w.people[id(key)] }
 
 // Window reads the evidence as of now.
 func (s *Store) Window(now time.Time) (*Window, error) {
-	w := &Window{Routes: map[string]*RouteEvidence{}, people: map[uint64]*Person{}, addrOK: map[uint64]int{}, counts: map[string]map[int]int{}, misses: map[string][]Miss{}}
+	w := &Window{Routes: map[string]*RouteEvidence{}, Names: map[string]Names{}, Bait: map[string]int{}, visited: map[string]bool{}, people: map[uint64]*Person{}, addrOK: map[uint64]int{}, counts: map[string]map[int]int{}, misses: map[string][]Miss{}}
 	all := slices.SortedFunc(slices.Values(s.periods()), time.Time.Compare)
 	all = slices.DeleteFunc(all, func(at time.Time) bool { return now.Sub(at) > keep || at.After(now) })
 
@@ -254,6 +273,13 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 			}
 			if c.OK > 0 && now.Sub(at) <= 7*24*time.Hour {
 				active[k] = true
+			}
+		}
+	}
+	for _, p := range w.people {
+		for _, d := range p.Decoys {
+			if at, ok := strings.CutPrefix(d, "decoy:"); ok {
+				w.Bait[at]++
 			}
 		}
 	}
@@ -326,6 +352,11 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 			w.Collapse = append(w.Collapse, at+"/*")
 		}
 	}
+	for at, n := range under {
+		if len(n.all) >= 5 {
+			w.Names[at] = Names{len(n.all), n.who.Clients()}
+		}
+	}
 	slices.Sort(w.Collapse)
 	s.collapse = w.Collapse
 
@@ -345,7 +376,7 @@ func span(start time.Time, h uint8) (time.Time, time.Time) {
 func (s *Store) each(all []time.Time, fn func(*digest)) error {
 	for _, at := range all {
 		d := newDigest(at)
-		if s.read(at, 3, &d.digestHead, &d.Clients, &d.Routes) == nil {
+		if s.read(at, 4, &d.digestHead, &d.Clients, &d.Routes, &d.Lost) == nil {
 			fn(d)
 		}
 	}
@@ -357,10 +388,35 @@ func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
 	for i, c := range d.Clients {
 		people[i] = w.people[id(c.Key)]
 	}
+	for at, who := range d.Lost {
+		at = strings.ToLower(canon.Apply(at))
+		if w.visited[at] {
+			continue
+		}
+		for _, ci := range who {
+			if p := people[ci]; p != nil && w.Real(p) {
+				w.visited[at] = true
+				break
+			}
+		}
+	}
 	teaches := !d.Start.Add(Period).After(now.Add(-settle))
 	for name, r := range d.Routes {
 		method, shape, _ := strings.Cut(name, " ")
 		name = method + " " + canon.Apply(shape)
+		for _, h := range r.Hits {
+			if p := people[h.C]; p != nil && len(w.Hits) < maxHits {
+				w.Hits = append(w.Hits, Hit{name, p, h.Rules, h.Field, h.F})
+			}
+		}
+		if at := strings.ToLower(strings.TrimPrefix(name, method+" ")); r.Page && !w.visited[at] {
+			for ci := range r.Clients {
+				if p := people[ci]; p != nil && p.Clean() {
+					w.visited[at] = true
+					break
+				}
+			}
+		}
 		for field, versions := range r.Count {
 			key := name + "|" + field
 			if w.counts[key] == nil {
@@ -390,6 +446,9 @@ func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
 			if p := people[ci]; p != nil && !p.Bad && !p.Hostile() {
 				from, to := span(d.Start, h)
 				re.All.add(p, from, to)
+				if w.Real(p) {
+					re.Real.add(p, from, to)
+				}
 			}
 		}
 		for fl, list := range r.Flags {
@@ -409,6 +468,9 @@ func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
 				if p := people[ci]; p != nil && !p.Bad && !p.Hostile() {
 					from, to := span(d.Start, s.Hours)
 					e.add(p, s, from, to)
+					if w.Real(p) {
+						e.Real.add(p, from, to)
+					}
 				}
 			}
 		}
@@ -425,11 +487,11 @@ func support[K comparable](m map[K]*Support, k K) *Support {
 }
 
 func (e *Evidence) add(p *Person, s *seen, from, to time.Time) {
+	e.All.add(p, from, to)
 	if s.Types&typeBit(features.Secret) != 0 {
 		e.Secret = true
 		return
 	}
-	e.All.add(p, from, to)
 	for i, t := range features.Types {
 		if s.Types&(1<<i) != 0 {
 			support(e.Kinds, t).add(p, from, to)
@@ -455,6 +517,12 @@ func (e *Evidence) add(p *Person, s *seen, from, to time.Time) {
 	for g := s.Groups & (features.Risky | features.Sentence); g != 0; g &= g - 1 {
 		support(groups, g&-g).add(p, from, to)
 	}
+}
+
+// Visited reports whether real visitors have asked for an address, whether or
+// not there was a page.
+func (w *Window) Visited(shape string) bool {
+	return w.visited[strings.ToLower(policy.NewCollapser(w.Collapse).Apply(shape))]
 }
 
 // Result returns how a revision of a rule has done, counting requests from the

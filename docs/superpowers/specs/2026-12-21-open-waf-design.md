@@ -224,31 +224,33 @@ HTML planting is on by default and has its own switch. **[call]** Decoys work fr
 
 **What it gets:** a summary prepared by code, of about 30,000 tokens at most: the current policy, changes since last time, how earlier changes turned out, clusters of mismatches, thin or noisy fields, and honeytoken hits. It never gets the raw log.
 
-**What it can look up:** field profiles, one cluster in detail, one pseudonymous client's timeline, and `try_change`, which replays an idea against past traffic. All read-only, with at most 15 lookups per run.
+**What it can look up:** a page in full, and everything about one rule. At most 15 lookups and 4 rounds a run. It has no tools: it answers in a fixed format, and openwaf does the looking up.
 
 **What it can propose**, from a closed list:
 
-- loosen, tighten or reclassify a field;
-- merge or split routes;
-- exclude one backstop rule on one field;
-- change a behaviour limit;
-- add or retire a honeytoken;
+- tighten a field;
+- merge pages whose names are data;
+- exclude one attack rule on one page;
+- add or retire bait;
 - add a temporary rule for an attack pattern it has spotted, expiring after 14 days at most;
+- advise the operator on something that waits for a decision;
 - leave a note for the operator.
+
+Loosening is not on the list. Code does that whenever there is enough evidence, and nothing the AI says may lower that bar.
 
 **What it can never do:** trust or unblock a client, turn protection off, change the safety checks, change its own budget, or touch the upstream address. These don't exist as options.
 
-**Service:** Claude through the Messages API, with the loop running inside the tuner. Default model `claude-opus-5-6`, configurable. The provider sits behind a small interface so others can be added. **[call]**
+**Which AI:** the Claude API, or a program the operator has installed and signed in to, such as `claude` or `codex`, which then counts towards a subscription. openwaf starts such a program without tools, settings or file access, and never handles a sign-in. Subscriptions are for a person's own use, so anyone running openwaf for others has to use the API.
 
-- At October-December 2026 prices ($4 per million input tokens, $20 per million output) a daily run should cost roughly $0.35, or about $10 a month. This is an estimate to be measured.
-- Attack samples can trip the model's safety filters. Requests enable the API's server-side fallback. If the run is still refused, or the API is down, the run is skipped and logged, and the statistical learner carries on.
-- This model requires 30-day data retention at the provider. The README must say so, and say what is sent.
+- With the API, Claude Opus 5.6 by default, at $4 per million input tokens and $20 per million output in December 2026. The monthly budget stops it.
+- Attack patterns can trip a model's safeguards. API requests enable the server-side fallback. If a run is still refused, or the service is down, it is skipped and logged, and learning carries on.
+- The default API model requires 30-day data retention at the provider. The README says so, and says what is sent.
 
-**Text from attackers.** Log content is written by attackers, who may address the AI directly. Defences, in order of importance:
+**Text from attackers.** Defences, in order of importance:
 
 1. The gate below assumes the AI has been hijacked. No proposal is applied on the AI's word.
-2. The AI sees features, not raw text. Raw samples are kept and sent only for confirmed attackers (defined under the gate), cut to 200 characters, with emails, tokens and long numbers masked, and labelled as untrusted. `raw_samples: off` stops even that. The cost is that the AI judges everyone else's odd requests by shape alone. **[call]**
-3. Proposals must match a strict schema.
+2. The AI sees shapes and numbers, never a value. Names of pages and fields appear only if several real visitors used them, and long or odd ones are cut out.
+3. Answers must match a strict schema.
 
 ## The gate: how changes go live
 

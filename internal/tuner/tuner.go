@@ -40,6 +40,7 @@ type Tuner struct {
 	mu      sync.Mutex // held only for short; guards the rest
 	st      *state
 	policy  *policy.Policy // as last published
+	base    *policy.Policy // the operator's own settings in it
 	changes []Change       // since then
 }
 
@@ -73,6 +74,12 @@ func New(cfg *config.Config, now func() time.Time) (*Tuner, error) {
 		slog.Error("your pins and freeze are unreadable, so nothing will change until you run openwaf unfreeze", "error", err)
 		t.st.Frozen = true
 	}
+	// Whoever has taken something out of the policy file by hand meant it.
+	t.st.Exclusions = slices.DeleteFunc(t.st.Exclusions, func(e policy.Exclusion) bool { return !slices.Contains(t.policy.Exclusions, e) })
+	t.st.Bait = slices.DeleteFunc(t.st.Bait, func(d string) bool { return !slices.Contains(t.policy.Decoys, d) })
+	t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return slices.Contains(t.policy.Decoys, d) })
+	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return !hasPattern(t.policy, x.ID) })
+	t.base = t.own(t.policy)
 	// After a crash between writing the policy and writing the state.
 	published := t.policy.Rules()
 	for k, l := range t.st.Rules {
@@ -98,6 +105,7 @@ func (t *Tuner) warn(msg string, err error) { slog.Warn(msg, "error", err) }
 func (t *Tuner) adopt(p *policy.Policy) {
 	t.st.Collapse = slices.Clone(p.Collapse)
 	for key, r := range p.Rules() {
+		r.Next = nil
 		t.st.Rules[key] = &Life{Rule: r, Since: t.now(), Born: p.Version, BlockAt: t.now()}
 	}
 	for name, r := range p.Routes {
@@ -105,11 +113,49 @@ func (t *Tuner) adopt(p *policy.Policy) {
 	}
 }
 
-// build writes the rules out as a policy. Decoys and exclusions are the
-// operator's and stay as they are.
+func hasPattern(p *policy.Policy, id string) bool {
+	return slices.ContainsFunc(p.Temporary, func(x policy.Pattern) bool { return x.ID == id })
+}
+
+// own returns the settings that didn't come from proposals.
+func (t *Tuner) own(p *policy.Policy) *policy.Policy {
+	b := &policy.Policy{DecoyCookie: p.DecoyCookie}
+	for _, d := range p.Decoys {
+		if !slices.Contains(t.st.Bait, d) {
+			b.Decoys = append(b.Decoys, d)
+		}
+	}
+	for _, d := range t.st.NoBait {
+		if !slices.Contains(b.Decoys, d) {
+			b.Decoys = append(b.Decoys, d)
+		}
+	}
+	for _, e := range p.Exclusions {
+		if !slices.Contains(t.st.Exclusions, e) {
+			b.Exclusions = append(b.Exclusions, e)
+		}
+	}
+	return b
+}
+
+// bait lists the bait paths with the requested changes.
+func (t *Tuner) bait() (out []string) {
+	for _, d := range append(slices.Clone(t.base.Decoys), t.st.Bait...) {
+		if !slices.Contains(t.st.NoBait, d) && !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// build writes the rules out as a policy. The operator's own bait and
+// exclusions stay as they are.
 func (t *Tuner) build() *policy.Policy {
-	p := &policy.Policy{Version: t.policy.Version, Decoys: t.policy.Decoys, DecoyCookie: t.policy.DecoyCookie, Exclusions: t.policy.Exclusions,
+	p := &policy.Policy{Version: t.policy.Version, Decoys: t.bait(), DecoyCookie: t.base.DecoyCookie, Exclusions: append(slices.Clone(t.base.Exclusions), t.st.Exclusions...),
 		Routes: map[string]*policy.Route{}, Collapse: t.st.Collapse}
+	for _, x := range t.st.Temporary {
+		p.Temporary = append(p.Temporary, x.Pattern)
+	}
 	at := func(name string) *policy.Route {
 		r := p.Routes[name]
 		if r == nil {
@@ -124,6 +170,10 @@ func (t *Tuner) build() *policy.Policy {
 		}
 		name, field := split(key)
 		rule := l.Rule
+		if l.Next != nil {
+			next := l.Next.Rule
+			rule.Next = &next
+		}
 		switch r := at(name); field {
 		case "params":
 			r.Params = &rule
@@ -171,6 +221,9 @@ func (t *Tuner) publish() error {
 		if l.Born == 0 {
 			l.Born = version
 		}
+		if l.Next != nil && l.Next.Born == 0 {
+			l.Next.Born = version
+		}
 	}
 	for _, c := range t.changes {
 		c.Version = version
@@ -197,6 +250,10 @@ type Status struct {
 	Rules    map[string]Life
 	Held     []Held
 	Log      []Change
+
+	Proposals []Filed
+	Notes     []Note
+	Temporary []Temporary
 }
 
 func (t *Tuner) Status() Status {
@@ -206,7 +263,8 @@ func (t *Tuner) Status() Status {
 }
 
 func (s *state) status(version int) Status {
-	out := Status{Version: version, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Rules: map[string]Life{}, Log: slices.Clone(s.Log)}
+	out := Status{Version: version, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Rules: map[string]Life{}, Log: slices.Clone(s.Log),
+		Proposals: slices.Clone(s.Proposals), Notes: slices.Clone(s.Notes), Temporary: slices.Clone(s.Temporary)}
 	for k, l := range s.Rules {
 		out.Rules[k] = *l
 	}
@@ -239,7 +297,10 @@ func (t *Tuner) Accept(id string) error {
 		return fmt.Errorf("nothing is waiting under %q", id)
 	}
 	if l := t.st.Rules[h.Rule]; l != nil {
-		if len(h.Values) > 0 {
+		if h.Next != nil {
+			t.settle(h.Proposal, "in force", "accepted by the operator")
+			t.replace(h.Rule, l, *h.Next, "accepted by the operator")
+		} else if len(h.Values) > 0 {
 			t.accept(h.Rule, l, h.Values, "accepted by the operator")
 		} else {
 			t.goEasy(h.Rule, l, t.now(), ban, "as the operator asked")
@@ -261,6 +322,7 @@ func (t *Tuner) Dismiss(id string) error {
 	if l := t.st.Rules[h.Rule]; l != nil {
 		l.Quiet = t.now()
 	}
+	t.settle(h.Proposal, "refused", "dismissed by the operator")
 	delete(t.st.Held, id)
 	return t.save()
 }
@@ -289,7 +351,8 @@ func (t *Tuner) Rollback(version int) error {
 			r.Mode = policy.Learn
 		}
 		r.Rev = l.Rule.Rev + 1
-		*l = Life{Rule: r, Since: t.now(), Hold: until, Pinned: l.Pinned}
+		r.Next = nil
+		*l = Life{Rule: r, Since: t.now(), Hold: until, Pinned: l.Pinned, Tries: l.Tries}
 	}
 	for key, r := range old {
 		if t.st.Rules[key] == nil {
@@ -302,9 +365,42 @@ func (t *Tuner) Rollback(version int) error {
 			t.st.Apart[c] = until
 		}
 	}
-	t.st.Collapse = slices.Clone(s.Current().Collapse)
+	then := s.Current()
+	t.st.Collapse = slices.Clone(then.Collapse)
+	t.st.Merged = slices.DeleteFunc(t.st.Merged, func(c string) bool { return !slices.Contains(then.Collapse, c) })
+	t.st.Exclusions = slices.DeleteFunc(t.st.Exclusions, func(e policy.Exclusion) bool { return !slices.Contains(then.Exclusions, e) })
+	t.st.Bait = slices.DeleteFunc(t.st.Bait, func(d string) bool { return !slices.Contains(then.Decoys, d) })
+	t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return slices.Contains(then.Decoys, d) })
+	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return !hasPattern(then, x.ID) })
+	for i := range t.st.Proposals {
+		// What was in force before that version stays so.
+		if f := &t.st.Proposals[i]; f.Done.IsZero() || (f.Status == "in force" && f.Kind != "note" && f.Kind != "advise" && !t.inForce(*f)) {
+			t.settle(f.ID, "refused", "undone by the operator")
+		}
+	}
 	t.note("", fmt.Sprintf("back to version %d", version), "by the operator")
 	return t.publish()
+}
+
+// inForce reports whether a change the AI brought about still stands.
+func (t *Tuner) inForce(f Filed) bool {
+	switch f.Kind {
+	case "tighten":
+		l := t.st.Rules[f.Rule]
+		return l != nil && l.Was != nil && l.Was.Proposal == f.ID
+	case "exclude":
+		_, path, _ := strings.Cut(f.Page, " ")
+		return slices.Contains(t.st.Exclusions, policy.Exclusion{Rule: f.AttackRule, Route: path})
+	case "add_bait":
+		return slices.Contains(t.st.Bait, f.Path)
+	case "retire_bait":
+		return slices.Contains(t.st.NoBait, f.Path)
+	case "merge":
+		return slices.Contains(t.st.Merged, f.Path+"/*")
+	case "temporary":
+		return slices.ContainsFunc(t.st.Temporary, func(x Temporary) bool { return x.Proposal == f.ID })
+	}
+	return false
 }
 
 // Pin keeps a rule exactly as it is.
@@ -348,8 +444,17 @@ func (t *Tuner) command(req control.Request) control.Response {
 		}
 		v, _ := strconv.Atoi(req.Key)
 		err = t.Rollback(v)
+	case "undo":
+		err = t.Undo(req.Key)
 	case "pin", "unpin":
 		err = t.Pin(req.Key, req.Op == "pin")
+	case "propose":
+		var ps []Proposal
+		if err = json.Unmarshal(req.Data, &ps); err != nil {
+			break
+		}
+		out, _ := json.Marshal(t.Propose(ps))
+		return control.Response{OK: true, Data: out}
 	case "freeze", "unfreeze":
 		err = t.Freeze(req.Op == "freeze")
 	default:

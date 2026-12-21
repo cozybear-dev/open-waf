@@ -54,7 +54,10 @@ func (w *World) Step(d time.Duration) error {
 	if err := w.Tuner.Step(); err != nil {
 		return err
 	}
-	return w.Proxy.Reload()
+	if err := w.Proxy.Reload(); err != nil {
+		return err
+	}
+	return w.Proxy.Probe(context.Background()) // as the proxy does after a new policy
 }
 
 // Pass lets time pass without the tuner.

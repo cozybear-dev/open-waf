@@ -31,7 +31,26 @@ type Life struct {
 	Quiet   time.Time   `json:"quiet,omitzero"`    // the operator has seen what happened before
 	Hold    time.Time   `json:"hold,omitzero"`     // the operator decided; hands off until then
 	Pinned  bool        `json:"pinned,omitempty"`
+	Tight   bool        `json:"tight,omitempty"` // made stricter on purpose; learning leaves it so
+	Next    *Candidate  `json:"next,omitempty"`
+	Was     *Undoable   `json:"was,omitempty"`
+	Tries   int         `json:"tries,omitempty"`
 	Note    string      `json:"note,omitempty"` // what keeps it from the next step
+}
+
+// Candidate is a stricter rule on trial next to the one in force.
+type Candidate struct {
+	Rule     policy.Rule `json:"rule"`
+	Since    time.Time   `json:"since"`
+	Born     int         `json:"born"`
+	Checked  time.Time   `json:"checked,omitzero"`
+	Proposal string      `json:"proposal"`
+}
+
+// Undoable is the rule before the AI had it made stricter.
+type Undoable struct {
+	Rule     policy.Rule `json:"rule"`
+	Proposal string      `json:"proposal"`
 }
 
 // Held is a change that needs a person's judgement.
@@ -44,6 +63,11 @@ type Held struct {
 	Values  []features.Features `json:"values,omitempty"`
 	Since   time.Time           `json:"since"`
 	Last    time.Time           `json:"last"`
+
+	Next      *policy.Rule `json:"next,omitempty"` // accepting means this stricter rule
+	Proposal  string       `json:"proposal,omitempty"`
+	Advice    string       `json:"advice,omitempty"` // what the AI thinks
+	AdviceWhy string       `json:"advice_why,omitempty"`
 }
 
 // Change is a line in the log.
@@ -68,6 +92,15 @@ type state struct {
 	Step     time.Time            `json:"step,omitzero"`
 	Visitors int                  `json:"visitors,omitempty"` // in the last week
 	Need     int                  `json:"need,omitempty"`
+
+	Proposals  []Filed            `json:"proposals,omitempty"`
+	Filed      int                `json:"filed,omitempty"` // for numbering
+	Notes      []Note             `json:"notes,omitempty"`
+	Merged     []string           `json:"merged,omitempty"`     // paths merged on request
+	Bait       []string           `json:"bait,omitempty"`       // added on request
+	NoBait     []string           `json:"no_bait,omitempty"`    // and taken out
+	Exclusions []policy.Exclusion `json:"exclusions,omitempty"` // added on request
+	Temporary  []Temporary        `json:"temporary,omitempty"`
 }
 
 func newState() *state {

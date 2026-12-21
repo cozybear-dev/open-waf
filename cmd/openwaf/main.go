@@ -30,14 +30,20 @@ const usage = `Usage: openwaf <command> [-c openwaf.yaml]
 
   proxy                 run the firewall
   tuner                 run the part that learns and adjusts the rules
+  analyst [once]        have an AI look over the results and propose changes
+  brief                 print exactly what the AI would get to see
   map [--release]       look at the app from the outside; with --release after an update
   status                overview: rules, clients, recent changes
   explain <reference>   show why a request was refused
   client show           list clients under suspicion
   client unblock <id>   release a client
-  policy ...            list, log, diff, accept, dismiss, rollback, pin, unpin
+  policy ...            list, log, diff, accept, dismiss, undo, rollback, pin, unpin
   freeze, unfreeze      stop or allow automatic changes
   check                 check the configuration and policy
+
+analyst and brief take --ai <claude, claude-code or codex>, --model <name> and
+--via <command>, for when the data is elsewhere, for example
+  openwaf analyst --ai claude-code --via "docker compose exec -T tuner openwaf"
 
 map also takes --host <public hostname> and --header "Name: value", for example
 with the cookie of a test account.
@@ -55,6 +61,8 @@ type options struct {
 	release bool
 	host    string
 	headers []string
+
+	ai, model, via string
 }
 
 func run(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -65,6 +73,13 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 	var o options
 	commands := map[string]command{
 		"proxy": serve, "check": check, "explain": explain, "client": client, "tuner": tune, "status": status, "policy": policyCmd,
+		"analyst": func(ctx context.Context, cfg *config.Config, args []string, out, errOut io.Writer) error {
+			return analyse(ctx, cfg, o, args, out, errOut)
+		},
+		"brief": func(ctx context.Context, cfg *config.Config, _ []string, out, _ io.Writer) error {
+			return brief(ctx, cfg, o, out)
+		},
+		"desk":   desk,
 		"freeze": freeze("freeze"), "unfreeze": freeze("unfreeze"),
 		"map": func(ctx context.Context, cfg *config.Config, _ []string, out, _ io.Writer) error {
 			return mapApp(ctx, cfg, o, out)
@@ -83,10 +98,21 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) int {
 		fs.StringVar(&o.host, "host", "", "public hostname of the app")
 		fs.Func("header", "header to send, such as a test login", func(s string) error { o.headers = append(o.headers, s); return nil })
 	}
+	if args[0] == "analyst" || args[0] == "brief" {
+		fs.StringVar(&o.ai, "ai", "", "which AI to ask, instead of tuner.ai")
+		fs.StringVar(&o.model, "model", "", "which model, instead of tuner.model")
+		fs.StringVar(&o.via, "via", "", "command that runs openwaf where the data is")
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	cfg, err := config.Load(*path)
+	var cfg *config.Config
+	var err error
+	if o.via != "" {
+		cfg = config.Default() // the settings are on the other side
+	} else {
+		cfg, err = config.Load(*path)
+	}
 	if err == nil {
 		err = cmd(ctx, cfg, fs.Args(), out, errOut)
 	}
@@ -180,6 +206,9 @@ var misfits = map[string]string{
 
 func mismatch(m policy.Mismatch) string {
 	route, field, _ := strings.Cut(m.Rule, "|")
+	if m.Kind == "pattern" {
+		return fmt.Sprintf("looks like an attack under way, temporary rule %s [%s]", field, m.Mode)
+	}
 	what := "field " + field
 	switch field {
 	case "path":

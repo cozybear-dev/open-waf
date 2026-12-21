@@ -311,7 +311,7 @@ func (p *Policy) Check(method, shape string, fields []Value, flags []string, oth
 			return
 		}
 		for i := range out {
-			if o := &out[i]; o.Rule == m.Rule && o.Kind == m.Kind {
+			if o := &out[i]; o.Rule == m.Rule && o.Kind == m.Kind && o.Rev == m.Rev {
 				if Stronger(m.Mode, o.Mode) || (m.Mode == o.Mode && m.Risky && !o.Risky) {
 					*o = m
 				}
@@ -332,6 +332,11 @@ func (p *Policy) Check(method, shape string, fields []Value, flags []string, oth
 	check := func(key string, r *Rule, f features.Features) {
 		if got := r.Check(f); got.Kind != "" {
 			add(Mismatch{Rule: key, Rev: r.Rev, Kind: got.Kind, Risky: got.Risky, Soft: got.Soft, Mode: r.Mode}, r.Lenient)
+		}
+		if r.Next != nil {
+			if got := r.Next.Check(f); got.Kind != "" {
+				add(Mismatch{Rule: key, Rev: r.Next.Rev, Kind: got.Kind, Risky: got.Risky, Soft: got.Soft, Mode: Shadow}, false)
+			}
 		}
 	}
 	if misfit {

@@ -68,6 +68,9 @@ type Rule struct {
 	// Lenient lets harmless mismatches pass, while the rule is in doubt. What
 	// could be an attack is still refused.
 	Lenient bool `json:"lenient,omitempty"`
+
+	// Next is a stricter rule on trial. It only watches.
+	Next *Rule `json:"next,omitempty"`
 }
 
 // Verdict is the result of a check. Kind is empty when the value fits.
@@ -97,7 +100,9 @@ func (r *Rule) Check(f features.Features) Verdict {
 	if len(r.Types) > 0 {
 		switch {
 		case !slices.Contains(r.Types, f.Type):
-			return Verdict{Kind: "type", Risky: suspicious(f)}
+			// Where only single words go, a few words are unusual, but no more.
+			wordy := slices.Contains(r.Types, features.Word) && !slices.ContainsFunc(r.Types, numeric)
+			return Verdict{Kind: "type", Risky: f.Risky || (!wordy && suspicious(f))}
 		case f.Neg && !r.Neg:
 			return Verdict{Kind: "negative"}
 		case r.MaxLen > 0 && f.Len > r.MaxLen:
@@ -120,7 +125,19 @@ func (r *Rule) Check(f features.Features) Verdict {
 	return Verdict{}
 }
 
+func numeric(t features.Type) bool {
+	return t == features.Int || t == features.Decimal || t == features.Date || t == features.UUID || t == features.Bool
+}
+
 func (r *Rule) validate() error {
+	if r.Next != nil {
+		if r.Next.Next != nil || r.Next.Mode != Shadow {
+			return fmt.Errorf("a rule on trial can only watch")
+		}
+		if err := r.Next.validate(); err != nil {
+			return err
+		}
+	}
 	if !slices.Contains(modes, r.Mode) {
 		return fmt.Errorf("unknown mode %q", r.Mode)
 	}

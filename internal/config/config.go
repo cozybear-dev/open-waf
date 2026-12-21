@@ -58,12 +58,12 @@ type Honeytokens struct {
 	Cookie     bool `yaml:"cookie"`
 }
 
-// Tuner settings are accepted now and take effect once the tuner exists.
+// Tuner says which AI helps with tuning, if any. Rules are learned without one.
 type Tuner struct {
-	AI               string  `yaml:"ai"`
-	Model            string  `yaml:"model"`
-	MonthlyBudgetUSD float64 `yaml:"monthly_budget_usd"`
-	RawSamples       string  `yaml:"raw_samples"`
+	AI               string   `yaml:"ai"`      // off, claude, claude-code, codex or command
+	Model            string   `yaml:"model"`   // empty for the usual one
+	Command          []string `yaml:"command"` // for ai: command
+	MonthlyBudgetUSD float64  `yaml:"monthly_budget_usd"`
 }
 
 func Default() *Config {
@@ -75,7 +75,7 @@ func Default() *Config {
 		EventsMaxMB:     2048,
 		Backstop:        Backstop{Mode: "shadow"},
 		Honeytokens:     Honeytokens{InjectHTML: true, Cookie: true},
-		Tuner:           Tuner{AI: "claude", Model: "claude-opus-5-6", MonthlyBudgetUSD: 20, RawSamples: "attackers"},
+		Tuner:           Tuner{AI: "claude", MonthlyBudgetUSD: 20},
 	}
 }
 
@@ -139,6 +139,18 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxInspectBytes < 1024 {
 		return errors.New("max_inspect_bytes: must be at least 1024")
+	}
+	switch c.Tuner.AI {
+	case "off", "claude", "claude-code", "codex":
+	case "command":
+		if len(c.Tuner.Command) == 0 {
+			return errors.New("tuner.command: say which program to run")
+		}
+	default:
+		return fmt.Errorf("tuner.ai: %q must be off, claude, claude-code, codex or command", c.Tuner.AI)
+	}
+	if c.Tuner.MonthlyBudgetUSD < 0 {
+		return errors.New("tuner.monthly_budget_usd: can't be negative")
 	}
 	if c.EventsMaxMB < 16 {
 		return errors.New("events_max_mb: must be at least 16")

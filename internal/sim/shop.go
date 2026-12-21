@@ -27,6 +27,8 @@ func Shop() http.Handler {
 	m.HandleFunc("GET /product/{id}", func(w http.ResponseWriter, r *http.Request) {
 		page(w, "Product "+html.EscapeString(r.PathValue("id")))
 	})
+	m.HandleFunc("GET /list", func(w http.ResponseWriter, r *http.Request) { page(w, "Everything we have") })
+	m.HandleFunc("GET /brand/{name}", func(w http.ResponseWriter, r *http.Request) { page(w, "By "+html.EscapeString(r.PathValue("name"))) })
 	m.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
 		page(w, `<form method="post"><input name="email"><input name="password" type="password"></form>`)
 	})

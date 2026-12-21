@@ -4,14 +4,14 @@
 
 A web application firewall that learns how your app is normally used, instead of guessing which requests look malicious. It runs as a proxy in front of any web app.
 
-**Status: early.** Steps 1 and 2 of 4 are built. It has been tested on simulated traffic and a demo app, not yet on a busy real site.
+**Status: early.** Steps 1 to 3 of 4 are built. It has been tested on simulated traffic and a demo app, not yet on a busy real site.
 
 | Step | What it adds | State |
 |---|---|---|
 | 1. Proxy | Forwarding, bait, staged blocking, privacy-safe logs | Working |
 | 2. Learning | Maps the app, learns normal use, enforces it, undoes its own mistakes | Working |
-| 3. AI tuner | Reads logs in bulk and writes tested policy changes | Next |
-| 4. Deeper traps | Bait links in pages, fake secrets, limits on password stuffing and data harvesting | Planned |
+| 3. AI tuner | Looks over the results once a day and proposes changes, which are tested before they count | Working |
+| 4. Deeper traps | Bait links in pages, fake secrets, limits on password stuffing and data harvesting | Next |
 
 The full design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-21-open-waf-design.md).
 
@@ -80,6 +80,30 @@ Suspicion builds up per visitor and halves every 30 minutes.
 
 The OWASP attack rules also run on every request, but only as a second opinion. By default matches are just recorded. With `backstop: { mode: score }` they raise suspicion too, up to stage 3. They never block anyone outright. `off` saves the processor time.
 
+## Let an AI help
+
+This is optional. Rules are learned without it. What an AI adds is judgement: it knows that a field called `sort` holds one word and `limit` a number, it notices when attackers have taught a field badly, and it invents bait that fits your app.
+
+Once a day it gets a summary and may propose changes. **Nothing it says takes effect by itself.** A stricter rule first runs next to the current one for at least a day, then has to fit last week's traffic. If it would refuse even one real visitor, it is dropped or left to you. If real visitors are refused later on, the old rule comes back by itself. An attack rule is only switched off for a page where real visitors keep tripping it. Bait can't be an address any real visitor has asked for. Loosening rules isn't something it can ask for at all. This matters, because part of what it reads was written by attackers, who may try to talk to it.
+
+**What it sees:** the names of pages and fields, how many visitors sent what kind of value, and which signs it had, such as "9 visitors: text, about 9 long, with semicolon". Never a value, an IP address or who sent it. If addresses in your app contain plain words such as `/patients/jane`, those are names of pages and part of it, once several real visitors use them. `openwaf brief` prints exactly what would be sent.
+
+**You stay in charge.** `openwaf status` shows what the AI is trying, what it brought about and what it leaves to you. `openwaf policy undo <P...>` ends any of its changes.
+
+**With a subscription.** openwaf can ask the `claude` or `codex` program that you have installed and signed in to. It starts that program without tools, settings or access to files, and never sees your sign-in. Runs count towards your plan's limits and cost nothing extra. This is meant for your own site: the plans are for personal use, so if you run openwaf for others, use the API.
+
+```sh
+# on the machine where you are signed in, next to compose.yaml
+docker compose cp openwaf:/usr/local/bin/openwaf ./openwaf
+./openwaf analyst --ai claude-code --via "docker compose exec -T tuner openwaf"
+```
+
+Use `--ai codex` for Codex, and add `once` at the end for a single run. Without `once` it keeps running and looks once a day.
+
+**With the Claude API.** Set `ANTHROPIC_API_KEY` and run `docker compose --profile ai up -d`. It stops for the month at `monthly_budget_usd`. A run should cost well under a dollar. Anthropic keeps what it is sent for 30 days with the default model.
+
+**With anything else.** Set `ai: command` and the program to run, for example a local model.
+
 ## Commands
 
 | Command | Does |
@@ -87,11 +111,14 @@ The OWASP attack rules also run on every request, but only as a second opinion. 
 | `openwaf proxy` | Runs the firewall |
 | `openwaf tuner` | Runs the part that learns |
 | `openwaf map [--release]` | Looks at your app: pages, forms, scripts and an OpenAPI file if you have one. It only sends GET requests and skips links that look as if they do something, such as delete or approve. `--host` sets the public hostname, `--header` adds a header such as a test login. Use a login with few rights, since apps can have links it doesn't recognise |
-| `openwaf status` | Overview: rules, visitors, recent changes, and what is waiting for you |
+| `openwaf status` | Overview: rules, visitors, recent changes, what the AI is trying, and what is waiting for you |
+| `openwaf analyst [once]` | Has an AI look over the results |
+| `openwaf brief` | Prints exactly what the AI would get to see |
 | `openwaf explain <reference>` | Shows why a request was refused |
 | `openwaf client show`, `client unblock <id>` | Lists visitors under suspicion, and releases one |
 | `openwaf policy list`, `log`, `diff <version>` | Shows the rules, and what changed and why |
 | `openwaf policy accept <id>`, `dismiss <id>` | Decides on a change that is waiting for you |
+| `openwaf policy undo <P...>` | Ends a change the AI brought about |
 | `openwaf policy rollback <version>` | Goes back; the tuner leaves those rules alone for two weeks |
 | `openwaf policy pin <rule>`, `unpin <rule>` | Keeps one rule as it is |
 | `openwaf freeze`, `unfreeze` | Stops or allows all automatic changes |
@@ -107,7 +134,7 @@ Everything stays in `data_dir`, readable only by openwaf's own user.
 - **Never stored:** the values themselves, cookies, `Authorization` headers, file contents or addresses. Fields that look like passwords or tokens are recorded only as "secret".
 - **Worth knowing:** plain words in paths and field names are kept as text, so `/users/jane` is stored as it is. Anything with digits or symbols, such as `/users/1841`, `/users/jane@example.com` or the code in a password-reset link, is not.
 
-Nothing is sent anywhere in this version, apart from a DNS lookup when a visitor claiming to be a search engine opens bait.
+Nothing is sent anywhere, with two exceptions: a DNS lookup when a visitor claiming to be a search engine opens bait, and the summary described above if you run the analyst.
 
 ## How well it works
 
@@ -122,6 +149,7 @@ In a simulation with a small shop, 150 regular visitors and 80 new ones a day, a
 | 60 attackers trying to teach it to accept their values, against rules in force | Failed |
 | The same from the first day, from two networks | Failed |
 | 200 new visitors arriving by an advert through one shared address | None refused |
+| An AI proposing 20 random changes a day for ten days | 0 of 38,078 ordinary requests refused |
 | New version of the shop with longer product numbers | 3 of 120 regulars refused, once each, before the rule was paused |
 
 **Free text is the weak spot.** People write anything in a comment, so learned rules can't tell much there. That leaves the bait and the OWASP rules, and your app has to handle such text safely anyway. The simulation is ours, so treat these figures as a sign that it works, not as proof for your site. Run it with `scripts/go test ./internal/sim -v`.
@@ -145,7 +173,7 @@ These vary by a millisecond or two between runs. Flat out, it handled about 12,0
 - At most 256 MB of request bodies are held for checking at once, 16 MB for any one address. Beyond that, forms with rules get a "try again" answer, and other bodies pass unchecked.
 - Someone who knows how openwaf works can fake the browser header that marks a request as coming from another site, and so open bait paths unnoticed.
 - Attacks that look like normal use, such as trying stolen passwords or paging through other people's records, are not recognised yet. That is step 4.
-- `login_failure`, `webhook`, the `tuner` settings and `honeytokens.inject_html` are accepted in the configuration but do nothing yet.
+- `login_failure`, `webhook` and `honeytokens.inject_html` are accepted in the configuration but do nothing yet.
 
 ## Development
 

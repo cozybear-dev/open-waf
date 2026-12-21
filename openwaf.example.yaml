@@ -36,3 +36,15 @@ events_max_mb: 2048
 
 honeytokens:
   cookie: true                   # a bait cookie that only a tamperer would change
+
+# The AI that helps with tuning. It only runs if you start "openwaf analyst".
+#   claude       the Claude API, billed by use
+#   claude-code  your own claude program and its subscription
+#   codex        your own codex program and its subscription
+#   command      any program that reads a prompt and prints an answer
+#   off
+tuner:
+  ai: claude
+  model: ""                      # empty for the usual one
+  monthly_budget_usd: 20         # for the API only
+  # command: ["ollama", "run", "some-model"]
