@@ -788,6 +788,9 @@ func (p *Proxy) baits() []string {
 // Reload reads the policy file again. On any problem the current policy stays.
 func (p *Proxy) Reload() error { return p.policy.Reload() }
 
+// Policy returns the policy in force.
+func (p *Proxy) Policy() *policy.Policy { return p.policy.Current() }
+
 // Stage returns how suspect an address is, without its cookies.
 func (p *Proxy) Stage(addr string) int {
 	r := &http.Request{RemoteAddr: net.JoinHostPort(addr, "0"), Header: http.Header{}}

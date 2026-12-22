@@ -257,12 +257,13 @@ func (v *visitor) add(x try) {
 }
 
 // worked notes that an account was signed in to, and forgives what went before.
-// It returns false if that was known.
+// It returns false if that was so a moment ago as well.
 func (v *visitor) worked(t Try, at int64) bool {
 	for i := range v.tries {
 		if x := &v.tries[i]; x.secret == t.Secret && x.made == Worked {
+			recent := at-x.at <= seconds(slot)
 			x.at = at
-			return false
+			return !recent
 		}
 	}
 	v.tries = slices.DeleteFunc(v.tries, func(x try) bool {
@@ -285,7 +286,7 @@ func (p *page) broken(now time.Time) bool {
 // count, so it lasts as long as the attack.
 func (p *page) guarded(now time.Time) bool {
 	bad := p.fails.count(now, slot) + p.refused.count(now, slot)
-	return !p.broken(now) && bad > max(underAttack, 3*float64(p.normal)) && bad > p.good.count(now, slot)
+	return !p.broken(now) && bad > max(underAttack, 3*float64(p.normal)) && bad > 2*p.good.count(now, slot)
 }
 
 // note keeps the busiest ten minutes of the day, and what is normal: the median

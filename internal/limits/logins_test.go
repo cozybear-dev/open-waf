@@ -330,3 +330,39 @@ func TestBotnetWithAnAccount(t *testing.T) {
 		t.Errorf("%d of the first 400 and %d of the last got through", early, late)
 	}
 }
+
+// People who sign in every day with the same password show that all is well.
+func TestSameRegularsEveryDay(t *testing.T) {
+	b := newBench()
+	for day := range 12 { // half days
+		for n := range 100 {
+			who := fmt.Sprint("person", n)
+			if n%4 == 0 {
+				if why, _ := b.signIn("new"+who+fmt.Sprint(day), "x"+who, false, false); why != "" {
+					t.Fatalf("day %d, %d: %s", day, n, why)
+				}
+			}
+			if why, _ := b.signIn(who, who, true, n%2 == 0, "always the same"); why != "" {
+				t.Fatalf("day %d, %d: %s", day, n, why)
+			}
+			b.wait(time.Second)
+		}
+		b.wait(12 * time.Hour)
+	}
+	if n := b.pages["POST /login"].normal; n < 100 {
+		t.Errorf("normal is %d", n)
+	}
+}
+
+// A crowd on the first day, before anything is known. Half of them mistype.
+func TestCrowdOnTheFirstDay(t *testing.T) {
+	b := newBench()
+	for n := range 500 {
+		who := fmt.Sprint("person", n)
+		for _, works := range [][]bool{{true}, {false, true}, {false, false, true}, {false, true}}[n%4] {
+			if why, _ := b.signIn(who, who, works, false); why != "" {
+				t.Fatalf("person %d: %s", n, why)
+			}
+		}
+	}
+}
