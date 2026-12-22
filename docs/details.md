@@ -74,7 +74,8 @@ Someone who tries stolen passwords, or opens order after order, sends nothing od
 | Strangers fail 20 times for one account within an hour | Strangers take turns for that account: six a minute for those who haven't failed for it, and one for the rest |
 | On one page, far more sign-ins by strangers fail than normal | Strangers take turns: those who have hardly failed go first, the others share twice the normal rate |
 
-- **Regular visitors** aren't held up by what strangers do, and neither is someone who signed in from the same place that day.
+- **Regular visitors** aren't held up by what strangers do, and neither is someone who signed in from the same place that day. All regulars at one address do count together, since old cookies are easy to keep a stock of.
+- **The account** is whatever the form's own fields say it is. openwaf learns those from people who get in, so an attacker can't hide it among made-up ones.
 - **Normal** is what the busiest ten minutes of a day look like, over two weeks. Until three days have passed, it takes more than 20 failures in ten minutes. There also have to be twice as many failures as successes.
 - **The same wrong password again** isn't guessing, so a program with an old password is left alone.
 - **If nobody can sign in any more**, including regular visitors in three networks who always could, openwaf blames the app and holds nobody up.
@@ -86,8 +87,9 @@ Someone who tries stolen passwords, or opens order after order, sends nothing od
 - **Regular visitors** get four times as much, and going over that never gets them blocked. Whoever still needs more on two days gets twice what they used. The same goes for a program with a token, and for an address with several regular visitors behind it.
 - **At one address** everyone new counts together, and so do all regulars, because cookies cost an attacker nothing. Each person who comes back with their cookie makes room for more, so schools, offices and mobile networks fit in.
 - **Addresses that don't exist** or that someone isn't allowed to see (401, 403, 404) have a limit of their own, at least 20. That stops programs that guess addresses. Missing pictures, styles and scripts don't count.
-- **A new version of your app** may open much more on every page. After `openwaf map --release` nobody is held up for two days. Without that, the limit is dropped and learned anew when a fifth of the regulars go over it within ten minutes.
+- **A new version of your app** may open much more on every page. After `openwaf map --release` nobody is held up for two days. Without that, everyone gets ten times the room when a fifth of the regulars go over a limit within ten minutes, and it is learned anew.
 - **Another website** can make its visitors' browsers ask for anything. What it sends that way is counted apart, and doesn't get anyone blocked.
+- **Links that differ for everyone**, such as one from an advert or an email, don't use up the room of others at the same address. Whoever is asked to wait gets a cookie, and from then on counts as a person of their own.
 - **Search engines** are left alone, once DNS has confirmed who they are.
 - `openwaf policy list` shows the limits and who has more room. A limit that you change in the policy file (`policy/current.json` in `data_dir`, then restart) stays as you set it.
 
@@ -197,7 +199,7 @@ These vary by a millisecond or two between runs. Flat out, it handled about 12,0
 - The [limits](#limits-on-what-looks-normal) hold up attackers from many addresses, but don't stop them entirely. While an account is under attack from many places, its owner may have to wait on a device that openwaf doesn't know. And 25 or more things an hour can still be opened from each address, or about 1,200 by someone who keeps a hundred new cookies there, and more with cookies that are a day old.
 - Limits count what is opened with GET. Going through records with POST, as GraphQL does, isn't noticed.
 - An app that answers wrong passwords with a page that has no password field, or with status 200 in JSON, needs `login_failure`. With JSON even that only helps if the status or the redirect differs.
-- Attackers with well-behaved visitors in several networks (three on a small site, up to fifty on a busy one) can raise a limit on what is opened. It at most doubles every three days.
+- Attackers with well-behaved visitors in several networks (three on a small site, up to fifty on a busy one) can raise a limit on what is opened. It at most doubles every three days. With three visitors who have been regulars for a day, and who are a fifth of all on that page, they can have it made ten times as wide.
 - Compressed request bodies are read if they are gzip or deflate. With another compression, openwaf only notes that it couldn't read them.
 - Sites with visitors from fewer than 5 networks get no limits on what is opened.
 - The model of field names knows English and little else. About other names it has no opinion, and then openwaf goes by the traffic alone. It has blind spots too: it takes `house_number` for a whole number.

@@ -73,10 +73,17 @@ An **item** is what the variable part of an address stands for: `/orders/1841`, 
 
 ## Tasks
 
-- [ ] **1. Traps in pages** and `robots.txt`.
-- [ ] **2. Fake secrets.**
-- [ ] **3. Sign-ins**: counting, limits, what is normal.
-- [ ] **4. Items**: the same.
-- [ ] **5. Status, explain, settings, documentation.**
-- [ ] **6. Lab**: attackers for each, honest traffic again, results.
+- [x] **1. Traps in pages** and `robots.txt`.
+- [x] **2. Fake secrets.**
+- [x] **3. Sign-ins**: counting, limits, what is normal.
+- [x] **4. Items**: the same.
+- [x] **5. Status, explain, settings, documentation.**
+- [x] **6. Lab**: attackers for each, honest traffic again, results.
 - [ ] **7. Independent review, fixes, final run.**
+
+## What changed along the way
+
+- Pages that few people use share one limit. Without that, a harvester takes the road nobody else does.
+- What is normal for sign-ins is learned in the proxy (`logins.json`), not by the tuner: it is one number per page.
+- Two independent reviews found 42 defects, among them several that would have locked out a school or an office. Each has a test now. The main lessons: count people as well as requests at an address; never blame anyone on a page where nobody has got in yet; never let what another website can send count against a visitor; and give everyone who opens bait in a browser one mistake.
+- `login_failure` works as in the design. Apps that ask for the password again or send people back to the sign-in page don't need it.
