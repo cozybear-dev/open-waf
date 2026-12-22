@@ -130,3 +130,19 @@ func TestEverydayWriting(t *testing.T) {
 		}
 	}
 }
+
+// "I <3 it (really)" says nothing about tags and function calls.
+func TestMarkupAndCalls(t *testing.T) {
+	for v, want := range map[string]Classes{
+		"I <3 it": 0, "5 < 6": 0, "a <- b": 0, "really (yes)": 0, "kid(s)": 0, "vriend(en) :(": 0, "(": 0, "x<": 0,
+		"<b>": Markup, "a</b": Markup, "<!-- x": Markup, "<?php": Markup, "＜script＞": Markup, "<svg/onload=confirm(1)>": Markup | Call,
+		"sleep(5)": Call, "alert(document.cookie)": Call, "f()": Call, "a_b(\"x\")": Call, "＜3": 0,
+	} {
+		if _, c, _ := Classify(v); c&(Markup|Call) != want {
+			t.Errorf("%q: %b, want %b", v, c&(Markup|Call), want)
+		}
+	}
+	if Risky&(Markup|Call) != 0 {
+		t.Error("they are hints, not reasons to refuse anything")
+	}
+}

@@ -44,7 +44,7 @@ func TestSecondOpinion(t *testing.T) {
 		{"in force", policy.Block, 0, "shadow", sql, xss, 403, 403},
 		{"still watching", policy.Shadow, 0, "shadow", sql, xss, 200, 200},
 		{"unusual only", policy.Score, 0, "shadow", "twelve or {so}", prose, 200, 200},
-		{"people paste code here", policy.Score, features.Risky | features.Paren | features.Equals | features.Slash, "shadow", "7", xss, 200, 200},
+		{"people paste code here", policy.Score, features.Risky | features.Paren | features.Equals | features.Slash | features.Markup | features.Call, "shadow", "7", xss, 200, 200},
 		{"no attack rules to ask", policy.Score, 0, "off", sql, xss, 200, 200},
 	} {
 		p, _ := setup(t, shop, func(cfg *config.Config) { cfg.Backstop.Mode = c.backstop })

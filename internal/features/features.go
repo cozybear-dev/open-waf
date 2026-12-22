@@ -32,7 +32,7 @@ const (
 )
 
 // Classes is a set of character groups.
-type Classes uint32
+type Classes uint64
 
 const (
 	Lower Classes = 1 << iota
@@ -66,6 +66,8 @@ const (
 	Sequence // ../ -- /*
 	Apostrophe
 	Everyday // " & % $ the way people write them: "red shoes", Smith & Sons, 50% off, $80
+	Markup   // < where a tag starts, unlike in <3
+	Call     // ( after a name, unlike in "kid(s)"
 )
 
 // Risky holds the groups attacks are usually built from.
@@ -74,7 +76,7 @@ const Risky = Apostrophe | Everyday | Quote | Angle | Brace | Backslash | Semico
 // Names of the groups, in the order of their bits.
 var Names = []string{"lower", "upper", "digit", "space", "newline", "letter", "dot", "dash", "underscore", "sentence",
 	"quote", "angle", "paren", "brace", "slash", "backslash", "semicolon", "colon", "equals", "pipe", "dollar", "percent",
-	"hash", "at", "plus", "control", "other", "bracket", "sequence", "apostrophe", "everyday"}
+	"hash", "at", "plus", "control", "other", "bracket", "sequence", "apostrophe", "everyday", "markup", "call"}
 
 // Types lists every kind of value.
 var Types = []Type{Empty, Bool, Int, Decimal, UUID, Date, Email, URL, Token, Word, Text, Secret}
@@ -174,6 +176,19 @@ func hidden(s string) (Classes, int) {
 		return Letter, 3 * size
 	}
 	return 0, 0
+}
+
+// called reports whether the parenthesis at i follows a name directly, as in
+// sleep(5). In kid(s) it only holds an ending.
+func called(s string, i int) bool {
+	if i == 0 || !(s[i-1] == '_' || s[i-1] >= '0' && s[i-1] <= '9' || s[i-1]|0x20 >= 'a' && s[i-1]|0x20 <= 'z') {
+		return false
+	}
+	n := i + 1
+	for n < len(s) && n <= i+3 && s[n]|0x20 >= 'a' && s[n]|0x20 <= 'z' {
+		n++
+	}
+	return n == i+1 || n >= len(s) || s[n] != ')'
 }
 
 func unhex(c byte) byte {
@@ -292,8 +307,14 @@ func classify(s string) (c Classes) {
 				c |= Quote // but see below
 			case '<', '>':
 				c |= Angle
+				if after := strings.TrimLeft(s[i:min(i+4, len(s))], "<＜"); r == '<' && after != "" && (after[0] == '/' || after[0] == '!' || after[0] == '?' || after[0]|0x20 >= 'a' && after[0]|0x20 <= 'z') {
+					c |= Markup
+				}
 			case '(', ')':
 				c |= Paren
+				if s[i] == '(' && called(s, i) {
+					c |= Call
+				}
 			case '{', '}':
 				c |= Brace
 			case '[', ']':
