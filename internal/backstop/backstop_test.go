@@ -124,10 +124,14 @@ func TestLargeInputIsCheap(t *testing.T) {
 		"long body name":  req("POST", "/", "application/x-www-form-urlencoded", strings.Repeat("'<a", mb/4)+"=1"),
 	} {
 		in := request.Parse(r, mb)
-		start := time.Now()
-		shared().Check(r, in, "192.0.2.1", nil)
-		if d := time.Since(start); d > 100*time.Millisecond*slowdown {
-			t.Errorf("%s took %v", name, d)
+		best := time.Hour // on a busy machine one try says little
+		for range 5 {
+			start := time.Now()
+			shared().Check(r, in, "192.0.2.1", nil)
+			best = min(best, time.Since(start))
+		}
+		if best > 100*time.Millisecond*slowdown {
+			t.Errorf("%s took %v", name, best)
 		}
 	}
 }

@@ -203,6 +203,10 @@ func unhex(c byte) byte {
 	return 0xFF
 }
 
+// maxBrief is up to where a value is looked at closely for everyday writing. That
+// takes longer, and in anything longer it makes no difference.
+const maxBrief = 8 << 10
+
 // everyday reports whether the sign at i is written the way people do. Quotes
 // are judged together, by quoted.
 func everyday(s string, i int) bool {
@@ -247,18 +251,24 @@ func quoted(s string) bool {
 	return !open
 }
 
+var (
+	rePlace     = regexp.MustCompile("^(https?://|/|[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+[/?])[^\\s<>\"'`{}|\\\\^]*$")
+	reParameter = regexp.MustCompile(`^[\w.%\[\]-]+=`)
+)
+
 // webAddress reports whether a value is a web address in which every & separates
 // two parameters and every escape stands for something addresses consist of, as
 // when one is passed on in another.
 func webAddress(s string) bool {
 	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "http") || !reURL.MatchString(s) {
+	if !rePlace.MatchString(s) {
 		return false
 	}
+	query := strings.IndexByte(s, '?')
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '&':
-			if i+1 < len(s) && s[i+1] == '&' {
+			if query < 0 || i < query || !reParameter.MatchString(s[i+1:min(len(s), i+80)]) {
 				return false
 			}
 		case '%':
@@ -283,8 +293,9 @@ var (
 
 func classify(s string) (c Classes) {
 	next := 0
+	brief := len(s) <= maxBrief
 	asWritten := func(i int, risky Classes) Classes {
-		if everyday(s, i) {
+		if brief && everyday(s, i) {
 			return Everyday
 		}
 		return risky
@@ -377,6 +388,9 @@ func classify(s string) (c Classes) {
 	}
 	if strings.Contains(s, "../") || strings.Contains(s, "--") || strings.Contains(s, "/*") {
 		c |= Sequence
+	}
+	if !brief {
+		return c
 	}
 	if c&(Pipe|Percent) != 0 && webAddress(s) {
 		c = c&^(Pipe|Percent) | Everyday

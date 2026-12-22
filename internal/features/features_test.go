@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 var x = New([]byte("test key"))
@@ -157,12 +158,38 @@ func TestSignsInWebAddresses(t *testing.T) {
 			t.Errorf("%q: %s %b", v, ty, c)
 		}
 	}
+	for _, v := range []string{"/cart?a=1&b=2", "www.a.example/in/en/x.html?cam=in%3Aen%3Ahome", "/login?next=%2Fcart&x[]=1", "shop.example?a=1&b="} {
+		if _, c, _ := Classify(v); c&signs != 0 || c&Everyday == 0 {
+			t.Errorf("%q: %b", v, c)
+		}
+	}
 	for _, v := range []string{
+		"/bin/ls&id", "/a?b=1&id", "a.b&c=d", "/a?b=1&c=%27", "/a?b=1&c=2|id", "a?b=1&c=2", "/a?b=1&/bin/id=1", "/../x?a=1&b=2",
 		"https://a.example/?x=%27&y=1", "https://a.example/?x=%3Cscript%3E", "https://a.example/%2e%2e%2fetc", "https://a.example/?x=1;y=2", "https://a.example/?x=$(id)",
 		"https://a.example/?x=1&&id", "x=1&y=2", "https://a.example/?a=1&b=2 & id", "https://a.example/?a=%0d%0a", "https://a.example/?a=%2527",
 	} {
 		if _, c, _ := Classify(v); c&signs == 0 {
 			t.Errorf("%q passes: %b", v, c)
+		}
+	}
+}
+
+// A big value must not take long, whatever is in it. This compares with the
+// time for plain text, so that a busy machine doesn't matter much.
+func TestLongValuesAreCheap(t *testing.T) {
+	best := func(unit string) time.Duration {
+		v, d := "/a?"+strings.Repeat(unit, (1<<20)/len(unit)), time.Hour
+		for range 10 {
+			began := time.Now()
+			Classify(v)
+			d = min(d, time.Since(began))
+		}
+		return d
+	}
+	plain := best("abc ")
+	for _, unit := range []string{"'<;", "b=1&c=2&", "a & ", "%2f", "%C3%A9", "f(x", `"a" `, "<b", "5% "} {
+		if d := best(unit); d > 12*plain {
+			t.Errorf("%q takes %v, plain text %v", unit, d, plain)
 		}
 	}
 }
