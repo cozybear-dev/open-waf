@@ -264,6 +264,7 @@ func tighter(old policy.Rule, p Proposal) (policy.Rule, error) {
 	if len(r.Types) == 0 {
 		r.Types, r.Allow, r.Soft, r.Free = old.Types, old.Allow, old.Soft, old.Free
 	}
+	r.Seen, r.Alone = old.Seen, old.Alone
 	if same(r, policy.Rule{Types: old.Types, Allow: old.Allow, Soft: old.Soft, Free: old.Free, MaxLen: old.MaxLen, Neg: r.Neg}) {
 		return r, fmt.Errorf("that is what the rule already says")
 	}

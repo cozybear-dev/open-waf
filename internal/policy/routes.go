@@ -423,6 +423,34 @@ func (n *node) first() *compiled {
 // place: sent another way, by another method, or with its name written
 // differently.
 func elsewhere(n *node, own *compiled, v Value) (m Mismatch, lenient, found bool) {
+	refs, inside := n.rulesFor(own, v)
+	for _, r := range refs {
+		got := r.rule.Check(v.F)
+		if inside {
+			got = Verdict{Kind: "structure", Risky: got.Risky || strings.Contains(v.loose(), "$")}
+		}
+		if got.Kind == "" {
+			return Mismatch{}, false, true
+		}
+		if !found || Stronger(r.rule.Mode, m.Mode) || (r.rule.Mode == m.Mode && r.key < m.Rule) {
+			m = Mismatch{Rule: r.key, Rev: r.rule.Rev, Kind: got.Kind, Risky: got.Risky, Soft: got.Soft, Mode: r.rule.Mode}
+			lenient = r.rule.Lenient
+		}
+		found = true
+	}
+	return m, lenient, found
+}
+
+func (v *Value) loose() string {
+	if v.Loose == "" {
+		return request.Loosen(v.Name)
+	}
+	return v.Loose
+}
+
+// rulesFor finds the rules a field without one of its own is held to. inside
+// tells that it is part of an object where a single value belongs.
+func (n *node) rulesFor(own *compiled, v Value) (refs []ref, inside bool) {
 	loose := v.Loose
 	if loose == "" {
 		loose = request.Loosen(v.Name)
@@ -441,7 +469,7 @@ func elsewhere(n *node, own *compiled, v Value) (m Mismatch, lenient, found bool
 		}
 		return refs
 	}
-	refs := pick(func(c *compiled) []ref { return c.byName[v.Name] })
+	refs = pick(func(c *compiled) []ref { return c.byName[v.Name] })
 	if len(refs) == 0 && loose != "" {
 		refs = pick(func(c *compiled) []ref { return c.byLoose[loose] })
 		if len(refs) == 0 { // PHP turns dots and spaces into underscores
@@ -449,29 +477,57 @@ func elsewhere(n *node, own *compiled, v Value) (m Mismatch, lenient, found bool
 			refs = pick(func(c *compiled) []ref { return c.byLoose[under] })
 		}
 	}
-	inside := false
 	for at := loose; len(refs) == 0; {
 		// An object where a single value belongs: page[$gt]=
 		i := strings.LastIndexByte(at, '.')
 		if i < 0 {
-			return m, false, false
+			return nil, false
 		}
 		at, inside = at[:i], true
 		refs = pick(func(c *compiled) []ref { return c.byLoose[at] })
 	}
-	for _, r := range refs {
-		got := r.rule.Check(v.F)
-		if inside {
-			got = Verdict{Kind: "structure", Risky: got.Risky || strings.Contains(loose, "$")}
-		}
-		if got.Kind == "" {
-			return Mismatch{}, false, true
-		}
-		if !found || Stronger(r.rule.Mode, m.Mode) || (r.rule.Mode == m.Mode && r.key < m.Rule) {
-			m = Mismatch{Rule: r.key, Rev: r.rule.Rev, Kind: got.Kind, Risky: got.Risky, Soft: got.Soft, Mode: r.rule.Mode}
-			lenient = r.rule.Lenient
-		}
-		found = true
+	return refs, inside
+}
+
+// Doubt is a value worth a second opinion.
+type Doubt struct {
+	Rule string
+	Rev  int
+	At   int // its place among the values
+}
+
+// Doubts lists the values of a request that are unusual enough to ask the
+// attack rules about. Fields without a rule aren't: there is no telling what is
+// usual, and links add new ones all the time.
+func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (out []Doubt) {
+	n, _, _ := p.lookup(shape, fields, others)
+	if n == nil {
+		return nil
 	}
-	return m, lenient, found
+	if method == "HEAD" {
+		method = "GET"
+	}
+	c := n.routes[method]
+	for i, v := range fields {
+		if v.Loc == "file" {
+			continue
+		}
+		key := v.Loc + ":" + v.Name
+		if c != nil {
+			if r := c.route.Fields[key]; r != nil {
+				if r.Doubts(v.F) {
+					out = append(out, Doubt{c.name + "|" + key, r.Rev, i})
+				}
+				continue
+			}
+		}
+		if v.Loc == "path" {
+			continue
+		}
+		refs, _ := n.rulesFor(c, v)
+		if len(refs) > 0 && !slices.ContainsFunc(refs, func(r ref) bool { return !r.rule.Doubts(v.F) }) {
+			out = append(out, Doubt{refs[0].key, refs[0].rule.Rev, i})
+		}
+	}
+	return out
 }

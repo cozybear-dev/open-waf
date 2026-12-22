@@ -161,6 +161,8 @@ func describe(reason string) string {
 		return "opened the decoy path " + path
 	case reason == "decoy-cookie":
 		return "changed the decoy cookie"
+	case reason == "second-opinion":
+		return "sent something unusual for that field, which the attack rules recognised"
 	case reason == "backstop":
 		return "matched known attack patterns"
 	case reason == "baseline":
@@ -175,7 +177,7 @@ func describe(reason string) string {
 
 var misfits = map[string]string{
 	"type": "isn't the kind of value normally found there", "characters": "has characters not normally found there",
-	"length": "is longer than normal", "negative": "is negative, which is not normal", "structure": "is a list or object, not a single value", "unknown": "is a parameter this page doesn't normally get",
+	"length": "is longer than normal", "negative": "is negative, which is not normal", "attack": "is unusual there and looks like a known attack", "structure": "is a list or object, not a single value", "unknown": "is a parameter this page doesn't normally get",
 }
 
 func mismatch(m policy.Mismatch) string {

@@ -312,6 +312,9 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 		}
 		return no
 	}
+	if no := p.secondOpinion(c, r, in); no != nil {
+		return no
+	}
 	if p.runAside(c, r, in, d.Stage, true) {
 		return nil
 	}

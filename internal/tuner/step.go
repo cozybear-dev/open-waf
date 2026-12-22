@@ -372,6 +372,7 @@ func (t *Tuner) learn(w *learn.Window, now time.Time) {
 				continue
 			}
 			next, risky := merge(l.Rule, *r)
+			l.Rule.Seen |= r.Seen // nothing to announce, or to try out first
 			switch {
 			case same(next, l.Rule), l.Tight: // made stricter on purpose
 			case !risky:
@@ -422,7 +423,7 @@ func (t *Tuner) start(key string, r policy.Rule, now time.Time, why string) {
 func merge(old, add policy.Rule) (policy.Rule, bool) {
 	next := old
 	if len(old.Types) > 0 && len(add.Types) == 0 {
-		add.Mode, add.Rev, add.Lenient = old.Mode, old.Rev, old.Lenient
+		add.Mode, add.Rev, add.Lenient, add.Alone = old.Mode, old.Rev, old.Lenient, old.Alone
 		return add, true // turned out to be text
 	}
 	if len(add.Types) > 0 {
@@ -438,6 +439,7 @@ func merge(old, add policy.Rule) (policy.Rule, bool) {
 			}
 		}
 	}
+	next.Seen = old.Seen | add.Seen
 	next.Neg = old.Neg || add.Neg
 	next.MaxLen = max(old.MaxLen, add.MaxLen)
 	next.Free = old.Free || add.Free
@@ -450,6 +452,8 @@ func merge(old, add policy.Rule) (policy.Rule, bool) {
 	return next, (next.Free && !old.Free) || gain&policy.Groups(policy.Code) != 0
 }
 
+// same reports whether two rules accept the same. What they have seen is no
+// part of that.
 func same(a, b policy.Rule) bool {
 	return a.Lenient == b.Lenient && slices.Equal(a.Types, b.Types) && a.Allow == b.Allow && a.Soft == b.Soft && a.Free == b.Free && a.MaxLen == b.MaxLen && a.Neg == b.Neg
 }
@@ -496,6 +500,7 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 			continue
 		}
 		res := w.Result(key, l.Rule.Rev, l.Born)
+		res.Misses = t.opinions(key, l, w, res.Misses, now)
 		if !l.Trial.IsZero() && !now.Before(l.Trial) {
 			t.endTrial(w, key, l, res, now)
 			continue
@@ -561,6 +566,30 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 		}
 	}
 	return big
+}
+
+// opinions deals with requests refused on a second opinion, and returns the
+// other mismatches. Two regulars in different networks, or several newcomers,
+// are enough to do without it for a while. That costs little: whatever the rule
+// itself refuses stays refused.
+func (t *Tuner) opinions(key string, l *Life, w *learn.Window, misses []learn.Miss, now time.Time) (rest []learn.Miss) {
+	if l.Rule.Alone && now.Sub(l.Alone) >= lasts {
+		l.Rule.Alone = false
+		t.note(key, "asking the attack rules again", "a month has passed")
+	}
+	var c crowd
+	for _, m := range misses {
+		if m.Kind != "attack" {
+			rest = append(rest, m)
+		} else if m.Blocked && w.Real(m.Person) && m.T.After(l.Alone) {
+			c.add(m)
+		}
+	}
+	if !l.Rule.Alone && (c.EstablishedNets() >= 2 || c.Some()) {
+		l.Rule.Alone, l.Alone = true, now
+		t.note(key, "no longer asking the attack rules for a month", fmt.Sprintf("they misjudged %d visitors in %d networks", c.Clients(), c.Nets()))
+	}
+	return rest
 }
 
 // insisted accepts what a regular visitor keeps sending although it is refused,

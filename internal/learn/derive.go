@@ -26,13 +26,20 @@ func Derive(e *Evidence, need int) *policy.Rule {
 		return s != nil && s.Clients() >= max(fewPeople, share) && s.Nets() >= minNetworks
 	}
 
+	// The signs people use, for telling later what is unusual here.
+	seen := policy.Plain
+	for i := range features.Names {
+		if g := features.Classes(1) << i; (e.Groups[g] != nil && e.Groups[g].Some()) || many(e.OtherGroups[g]) {
+			seen |= policy.Groups(g)
+		}
+	}
 	words := e.Kinds[features.Word]
 	text := e.Texts.Some() || (words != nil && words.Enough(need) && words.Clients()*3 >= all)
 	if !text {
 		if many(&e.OtherTexts) {
 			return nil // could be scanners, could be customers; wait
 		}
-		r := &policy.Rule{Neg: e.Negative.Couple(), MaxLen: max(64, 2*e.Longest())}
+		r := &policy.Rule{Neg: e.Negative.Couple(), MaxLen: max(64, 2*e.Longest()), Seen: seen}
 		numeric := true
 		for _, t := range []features.Type{features.Bool, features.Int, features.Decimal, features.UUID, features.Date, features.Email, features.Token} {
 			if s := e.Kinds[t]; s != nil && s.Couple() {
@@ -54,7 +61,7 @@ func Derive(e *Evidence, need int) *policy.Rule {
 		}
 	}
 
-	r := &policy.Rule{Allow: Harmless, MaxLen: max(64, 4*e.Longest())}
+	r := &policy.Rule{Allow: Harmless, MaxLen: max(64, 4*e.Longest()), Seen: seen}
 	punctuation := 0
 	for i := range features.Names {
 		g := features.Classes(1) << i
@@ -77,7 +84,7 @@ func Derive(e *Evidence, need int) *policy.Rule {
 	// refuse ordinary comments.
 	sentences := e.Groups[features.Sentence]
 	if sentences != nil && sentences.Some() && (punctuation >= 2 || e.Longest() >= 200) {
-		return &policy.Rule{Free: true, MaxLen: max(1000, 4*e.Longest())}
+		return &policy.Rule{Free: true, MaxLen: max(1000, 4*e.Longest()), Seen: seen}
 	}
 	return r
 }

@@ -588,8 +588,13 @@ func (e *Evidence) add(p *Person, s *seen, from, to time.Time) {
 	if s.Types&(typeBit(features.Text)|typeBit(features.URL)) != 0 {
 		texts.add(p, from, to)
 	}
-	for g := s.Groups & (features.Risky | features.Sentence); g != 0; g &= g - 1 {
-		support(groups, g&-g).add(p, from, to)
+	for g := s.Groups &^ features.Classes(policy.Plain&^policy.Groups(features.Sentence)); g != 0; g &= g - 1 {
+		who := support(groups, g&-g)
+		// Of the harmless ones it only matters that several people use them.
+		if g&-g&(features.Risky|features.Sentence) == 0 && who.n >= fewPeople && len(who.nets) >= minNetworks {
+			continue
+		}
+		who.add(p, from, to)
 	}
 }
 

@@ -705,3 +705,72 @@ func TestOperatorsOwnSettingsSurvive(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+// oppose is a value that the attack rules recognised, next to being unusual.
+func (s *site) oppose(n int, value string) {
+	s.w.Write(events.Event{T: s.now, Ref: events.NewRef(s.now), Client: fmt.Sprintf("c_%016x", n+1), Addr: fmt.Sprintf("a_%016x", n+1), Net: fmt.Sprintf("n_%016x", n/2+1),
+		Est: n < 5000, Action: "baseline", Method: "GET", Route: "/search", Status: 403, Policy: s.pol.Current().Version, Rules: []int{942100}, Points: 5,
+		Fields: []events.Field{{Loc: "query", Name: "page", Features: ex.Extract("page", value)}},
+		Mis:    []policy.Mismatch{{Rule: page, Rev: s.rule(page).Rev, Kind: "attack", Risky: true, Mode: policy.Block}}})
+}
+
+// The second opinion can be wrong about a field. Then it has no say there for a
+// while, and the rule itself stays as it is.
+func TestASecondOpinionThatRefusesRegularsIsDropped(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		who  []int
+		want bool
+	}{
+		{"one regular", []int{1, 1, 1}, false},
+		{"two in one network", []int{2, 3}, false},
+		{"two regulars", []int{1, 9}, true},
+		{"two strangers", []int{7001, 7009}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := settled(t)
+			before := *s.rule(page)
+			for _, n := range c.who {
+				s.oppose(n, "select 5 from 1")
+			}
+			s.step(6 * time.Hour)
+			r := s.rule(page)
+			if r.Alone != c.want {
+				t.Fatalf("second opinion dropped: %t\n%s", r.Alone, s.log())
+			}
+			if !same(*r, before) || r.Mode != policy.Block || r.Rev != before.Rev || len(s.tuner.Status().Held) > 0 {
+				t.Errorf("the rule itself changed: %+v, was %+v, waiting %+v", *r, before, s.tuner.Status().Held)
+			}
+			if !c.want {
+				return
+			}
+			s.days(29, 20, 1, small)
+			if !s.rule(page).Alone {
+				t.Error("asked again too soon")
+			}
+			s.days(2, 20, 1, small)
+			if s.rule(page).Alone {
+				t.Errorf("never asked again\n%s", s.log())
+			}
+		})
+	}
+}
+
+func TestRulesKeepTrackOfTheSignsPeopleUse(t *testing.T) {
+	s := newSite(t)
+	texts := func(p, v int) string { return []string{"red shoes", "size 10-12", "blue lamp"}[(p+v)%3] }
+	s.days(4, 60, 2, texts)
+	was := *s.rule(page)
+	if was.Seen != policy.Plain {
+		t.Fatalf("%+v", was)
+	}
+	s.days(3, 60, 2, func(p, v int) string {
+		if p < 12 {
+			return "shoes (red)"
+		}
+		return texts(p, v)
+	})
+	if r := s.rule(page); r.Seen != policy.Plain|policy.Groups(features.Paren) || r.Rev != was.Rev {
+		t.Errorf("seen %b rev %d, was %b rev %d\n%s", r.Seen, r.Rev, was.Seen, was.Rev, s.log())
+	}
+}

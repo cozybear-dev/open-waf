@@ -63,6 +63,7 @@ func traffic(args []string) error {
 	o := lab.DefaultTraffic
 	fs := flag.NewFlagSet("traffic", flag.ExitOnError)
 	site := fs.String("site", "", "just the sites with this in their name")
+	like := fs.String("like", "", "just the sites that have a result in this folder, to compare with")
 	sites := fs.Int("sites", 0, "how many sites, drawn at random; 0 for all")
 	workers := fs.Int("workers", 5, "sites at a time")
 	out := fs.String("out", "", "folder for the results; sites that have one already are skipped")
@@ -87,6 +88,9 @@ func traffic(args []string) error {
 	}
 	slices.Sort(files)
 	files = slices.DeleteFunc(files, func(f string) bool { return !strings.Contains(filepath.Base(f), *site) })
+	if *like != "" {
+		files = slices.DeleteFunc(files, func(f string) bool { _, err := os.Stat(result(*like, f)); return err != nil })
+	}
 	if *sites > 0 {
 		rand.New(rand.NewPCG(o.Seed, 7)).Shuffle(len(files), func(i, j int) { files[i], files[j] = files[j], files[i] })
 		files = files[:min(*sites, len(files))]

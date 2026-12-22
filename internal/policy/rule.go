@@ -65,6 +65,12 @@ type Rule struct {
 	MaxLen int             `json:"max_len,omitempty"`
 	Neg    bool            `json:"neg,omitempty"` // negative numbers are normal
 
+	// Seen holds the signs that people use here, also where any are allowed. The
+	// others are worth a second opinion. Alone means that there is none, since the
+	// attack rules misjudge what people send here.
+	Seen  Groups `json:"seen,omitempty"`
+	Alone bool   `json:"alone,omitempty"`
+
 	// Lenient lets harmless mismatches pass, while the rule is in doubt. What
 	// could be an attack is still refused.
 	Lenient bool `json:"lenient,omitempty"`
@@ -144,6 +150,23 @@ func (r *Rule) Check(f features.Features) Verdict {
 	return Verdict{}
 }
 
+// Plain holds what any text consists of. Nobody has to have used it before.
+const Plain = Groups(features.Lower | features.Upper | features.Digit | features.Space | features.Newline | features.Letter |
+	features.Dot | features.Dash | features.Underscore | features.Sentence)
+
+// Doubts reports whether a value is unusual enough to ask the attack rules
+// about it. That goes for rules that aren't in force yet too: unusual and like
+// a known attack is enough together, where either alone isn't.
+func (r *Rule) Doubts(f features.Features) bool {
+	if r.Alone || !Stronger(r.Mode, Shadow) || f.Type == features.Empty || f.Type == features.Secret {
+		return false
+	}
+	if v := r.Check(f); v.Risky {
+		return true
+	}
+	return len(r.Types) == 0 && r.Seen != 0 && Groups(f.Classes)&^(r.Seen|Plain) != 0
+}
+
 func numeric(t features.Type) bool {
 	return t == features.Int || t == features.Decimal || t == features.Date || t == features.UUID || t == features.Bool
 }
@@ -199,7 +222,7 @@ func (r Rule) String() string {
 	named := func(g Groups) string {
 		var out []string
 		for i, n := range features.Names {
-			if g&(1<<i)&Groups(features.Risky) != 0 {
+			if g&(1<<i)&Groups(features.Risky&^features.Everyday) != 0 { // that one goes without saying
 				out = append(out, n)
 			}
 		}

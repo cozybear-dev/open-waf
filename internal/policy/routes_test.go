@@ -184,3 +184,33 @@ func BenchmarkCheck(b *testing.B) {
 		}
 	}
 }
+
+func TestDoubtsFindTheRuleWhereverTheFieldIsSent(t *testing.T) {
+	text := &Rule{Mode: Score, Rev: 3, Allow: ^Groups(features.Risky), Seen: Plain, MaxLen: 80}
+	p := &Policy{Version: 1, Routes: map[string]*Route{"GET /search": {Fields: map[string]*Rule{"query:q": text}}, "GET /tags/{text}": {Fields: map[string]*Rule{"path:1": text}}}}
+	if err := p.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		method, shape string
+		v             Value
+		want          string
+	}{
+		{"GET", "/search", val("query", "q", "1=1"), "GET /search|query:q"},
+		{"POST", "/search", val("form", "q", "1=1"), "GET /search|query:q"},
+		{"GET", "/search", val("query", "q", "shoes"), ""},
+		{"GET", "/search", val("query", "new", "1=1"), ""}, // adverts add anything
+		{"GET", "/tags/{text}", val("path", "1", "a=(b)"), "GET /tags/{text}|path:1"},
+		{"GET", "/other", val("query", "q", "1=1"), ""},
+	} {
+		got := ""
+		for _, d := range p.Doubts(c.method, c.shape, []Value{val("query", "z", "1"), c.v}) {
+			if got += d.Rule; d.At != 1 || d.Rev != 3 {
+				t.Errorf("%+v", d)
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s %s %s: %q, want %q", c.method, c.shape, c.v.Name, got, c.want)
+		}
+	}
+}

@@ -74,3 +74,33 @@ func TestRulesAreReadableJSON(t *testing.T) {
 		t.Error("accepted a group that doesn't exist")
 	}
 }
+
+// What is worth a second opinion: values that don't fit, also where a rule isn't
+// strict yet, and signs that nobody uses in that field.
+func TestDoubts(t *testing.T) {
+	ex := features.New([]byte("k"))
+	number := Rule{Types: []features.Type{features.Int}, MaxLen: 4}
+	name := Rule{Allow: ^Groups(features.Risky), Seen: Plain, MaxLen: 80}
+	free := Rule{Free: true, Seen: Plain | Groups(features.Paren|features.Slash), MaxLen: 1000}
+	for _, c := range []struct {
+		rule  Rule
+		value string
+		want  bool
+	}{
+		{number, "7", false}, {number, "12345", false}, {number, "1 or 1=1", true},
+		{name, "Ann Lee", false}, {name, "O'Brien", true}, {name, "a (b)", true}, {name, "1 AND 1=1", true}, {name, "", false},
+		{free, "well, (yes) and/or no. 10-12!", false}, {free, "a <b>", true}, {free, "x = y", true},
+		{Rule{Free: true, MaxLen: 1000}, "a <b>", false}, // from before openwaf kept count
+	} {
+		for mode, asks := range map[Mode]bool{Shadow: false, Score: true, Block: true} {
+			r := c.rule
+			r.Mode = mode
+			if got := r.Doubts(ex.Extract("x", c.value)); got != (c.want && asks) {
+				t.Errorf("%s, %s: %q gives %t", mode, r, c.value, got)
+			}
+			if r.Alone = true; r.Doubts(ex.Extract("x", c.value)) {
+				t.Errorf("%q: still asks", c.value)
+			}
+		}
+	}
+}

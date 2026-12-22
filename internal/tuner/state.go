@@ -31,6 +31,7 @@ type Life struct {
 	Quiet   time.Time   `json:"quiet,omitzero"`    // the operator has seen what happened before
 	Hold    time.Time   `json:"hold,omitzero"`     // the operator decided; hands off until then
 	Pinned  bool        `json:"pinned,omitempty"`
+	Alone   time.Time   `json:"alone,omitzero"`  // no second opinion since then
 	Tight   bool        `json:"tight,omitempty"` // made stricter on purpose; learning leaves it so
 	Next    *Candidate  `json:"next,omitempty"`
 	Was     *Undoable   `json:"was,omitempty"`
@@ -185,6 +186,9 @@ func writeJSON(path string, v any) error {
 
 // widen returns the rule changed just enough to accept a value.
 func widen(r policy.Rule, f features.Features) policy.Rule {
+	if r.Seen != 0 {
+		r.Seen |= policy.Groups(f.Classes)
+	}
 	r.Types = slices.Clone(r.Types)
 	for range 4 { // a value can miss in more than one way
 		switch v := r.Check(f); v.Kind {

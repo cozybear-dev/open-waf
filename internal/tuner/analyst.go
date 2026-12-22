@@ -75,7 +75,7 @@ func certain(field string, r policy.Rule) bool {
 // roomy accepts any short text without the signs that attacks are made of. An
 // apostrophe or & only raises an eyebrow: "c/o O'Brien", "Smith & Sons".
 func roomy(r policy.Rule) policy.Rule {
-	return policy.Rule{Allow: learn.Harmless &^ policy.Groups(features.Equals), Soft: policy.Groups(features.Apostrophe | features.Pipe), MaxLen: max(64, r.MaxLen)}
+	return policy.Rule{Allow: learn.Harmless &^ policy.Groups(features.Equals), Soft: policy.Groups(features.Apostrophe | features.Pipe), MaxLen: max(64, r.MaxLen), Seen: r.Seen}
 }
 
 // limits are the longest values worth accepting.
@@ -647,7 +647,7 @@ func (t *Tuner) advise() {
 }
 
 // prose holds the signs people use in ordinary sentences.
-const prose = features.Apostrophe | features.Quote | features.Pipe | features.Percent | features.Dollar | features.Semicolon
+const prose = features.Apostrophe | features.Everyday | features.Quote | features.Pipe | features.Percent | features.Dollar | features.Semicolon
 
 func opinion(odds names.Odds, h *Held) (verdict, why string) {
 	if len(odds) == 0 && (h.Next != nil || len(h.Values) > 0) {
