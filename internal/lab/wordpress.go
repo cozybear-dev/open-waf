@@ -92,6 +92,9 @@ func setupWordPress(p *Person, rng *rand.Rand, people []Human) error {
 var rePost = regexp.MustCompile(`^/20\d\d/\d\d/[^/]+/$`)
 
 func visitWordPress(p *Person, n int, rng *rand.Rand) {
+	if rng.IntN(6) == 0 {
+		p.Return()
+	}
 	at := p.Open("/")
 	for range 1 + rng.IntN(3) {
 		post := p.Follow(at, rng, rePost.MatchString)

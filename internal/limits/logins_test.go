@@ -714,3 +714,19 @@ func TestTimeThatGoesBack(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 }
+
+// An address that says it is for signing in needs to have worked only once.
+func TestNamedForSigningIn(t *testing.T) {
+	for named, want := range map[bool]int{true: 8, false: 0} {
+		l, caught := NewLogins(), 0
+		l.Done(Try{Who: "ann", Addr: "ann", Net: "n", Names: mail(1), Password: 1, Page: "POST /x", Named: named}, Worked, t0)
+		for n := range 12 {
+			if l.Done(Try{Who: "evil", Addr: "evil", Net: "e", Names: mail(uint64(n + 2)), Password: 1, Page: "POST /x", Named: named}, Denied, t0) {
+				caught++
+			}
+		}
+		if caught != want {
+			t.Errorf("named %t: charged %d times", named, caught)
+		}
+	}
+}

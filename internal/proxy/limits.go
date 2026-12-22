@@ -96,7 +96,7 @@ func (p *Proxy) attempts(r *http.Request, in *request.Parsed) (out []signIn, hid
 		}
 	}
 	if n := len(slices.Compact(slices.Sorted(slices.Values(passwords)))); n > 1 || len(passwords) == 1 || (n == 1 && p.logins.Known(page)) {
-		out = append(out, signIn{Try: limits.Try{Page: page, Names: names, Password: number(append([]string{"password"}, passwords...)...)}})
+		out = append(out, signIn{Try: limits.Try{Page: page, Named: reSignIn.MatchString(path.Base(page)), Names: names, Password: number(append([]string{"password"}, passwords...)...)}})
 	}
 	if user, pass, ok := r.BasicAuth(); ok && pass != "" {
 		out = append(out, signIn{Try: limits.Try{Page: "Basic", Names: []limits.Name{{Field: "user", Rank: 1, Value: number("account", strings.ToLower(user))}}, Password: number("password", pass)}, basic: true})

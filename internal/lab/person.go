@@ -262,6 +262,22 @@ func (p *Person) SetCookie(name, value string) {
 	p.jar.SetCookies(&url.URL{Scheme: "http", Host: p.Host, Path: "/"}, []*http.Cookie{{Name: name, Value: value, Path: "/"}})
 }
 
+// Return is a visit after the app has ended the session: the visitor has to sign
+// in again, but it is the same browser.
+func (p *Person) Return() {
+	at := &url.URL{Scheme: "http", Host: p.Host, Path: "/"}
+	var keep []*http.Cookie
+	for _, c := range p.jar.Cookies(at) {
+		if c.Name == "__ow_id" || c.Name == "acl_role" { // openwaf's
+			keep = append(keep, &http.Cookie{Name: c.Name, Value: c.Value, Path: "/"})
+		}
+	}
+	p.jar, _ = cookiejar.New(nil)
+	p.jar.SetCookies(at, keep)
+	delete(p.Memo, "in")
+	delete(p.Memo, "nonce")
+}
+
 // Cookie returns the value of one of the app's cookies.
 func (p *Person) Cookie(name string) string {
 	for _, c := range p.jar.Cookies(&url.URL{Scheme: "http", Host: p.Host, Path: "/"}) {

@@ -65,7 +65,7 @@ The [README](../README.md#honeytokens) says what they are and how to set them. T
 
 Someone who tries stolen passwords, or opens order after order, sends nothing odd. It only shows when you count. Whoever goes over a limit is told to wait (429, with a reference). `limits: false` switches this off.
 
-**Sign-ins.** openwaf recognises them by the password in the request, or by Basic authentication. It tells from the answer whether it worked: an error status, a redirect back to the sign-in page, or a page that asks for a password again mean that it didn't. If it can't tell, it doesn't count. `login_failure` settles it. A page only counts once someone has signed in there, because a page that asks for a password again may also be one for adding users.
+**Sign-ins.** openwaf recognises them by the password in the request, or by Basic authentication. It tells from the answer whether it worked: an error status, a redirect back to the sign-in page, or a page that asks for a password again mean that it didn't. If it can't tell, it doesn't count. `login_failure` settles it. A page only counts once someone has signed in there, and twice unless its address says what it is, such as `/login`. Otherwise it may be a page for signing up, or for adding users.
 
 | What it notices | What follows |
 |---|---|

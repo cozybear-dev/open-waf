@@ -55,6 +55,9 @@ func setupGitea(p *Person, rng *rand.Rand, people []Human) error {
 }
 
 func visitGitea(p *Person, n int, rng *rand.Rand) {
+	if rng.IntN(6) == 0 {
+		p.Return()
+	}
 	if n >= 0 && n%2 == 0 && p.Memo["in"] == "" {
 		p.Submit(p.Open("/user/login").Form("password"), map[string]string{"user_name": fmt.Sprintf("user%d", n), "password": labPassword, "remember": "on"}, "")
 		p.Memo["in"] = "yes"

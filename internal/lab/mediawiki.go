@@ -70,6 +70,9 @@ func setupMediaWiki(p *Person, rng *rand.Rand, people []Human) error {
 }
 
 func visitMediaWiki(p *Person, n int, rng *rand.Rand) {
+	if rng.IntN(6) == 0 {
+		p.Return()
+	}
 	at := p.Open("/index.php?title=Main_Page")
 	content := func(l string) bool {
 		return strings.HasPrefix(l, "/index.php/") && !strings.Contains(l, "Special:") || strings.HasPrefix(l, "/index.php?title=Page")

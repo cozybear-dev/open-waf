@@ -50,6 +50,7 @@ type Try struct {
 	Addr, Net string
 	Regular   bool
 	Foreign   bool   // maybe sent by another website
+	Named     bool   // the address says that people sign in there
 	Names     []Name // every field that may name the account
 	Password  uint64
 	Page      string
@@ -115,7 +116,7 @@ type page struct {
 	seen                 int64
 	asks                 bool // for the password again, when it is wrong
 
-	// Someone has signed in here twice. Until then nobody is blamed for not
+	// Someone has signed in here twice, or once if it is called that. Until then nobody is blamed for not
 	// getting in, since that may just be how this page answers, or it is for
 	// signing up.
 	known bool
@@ -324,6 +325,7 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 func (l *Logins) worked(t Try, v *visitor, p *page, now time.Time) {
 	at := now.Unix()
 	// Signing up works once, and signing in again and again.
+	p.known = p.known || t.Named
 	for i := range v.tries {
 		if x := &v.tries[i]; x.secret == t.secret && x.made == Worked && at-x.first >= 60 {
 			p.known = true
