@@ -37,6 +37,7 @@ Three more things are at work:
 
 - **Honeytokens, from the first minute.** openwaf puts out bait that no visitor has a reason to touch. Whoever takes it is blocked.
 - **A second opinion.** If something is unusual but might be fine, openwaf also asks a well-known set of attack rules (from OWASP). It only refuses if both agree. This works from about day 3, in comments too.
+- **Limits.** Trying one stolen password after another, or opening every order in your shop, looks normal request by request. So openwaf counts too: failed sign-ins from the first minute, and from about day 5 how many different things someone opens. Whoever goes far beyond what your visitors do is asked to wait, and blocked if they go on. Regular visitors get four times the room.
 - **Repairs.** If a rule suddenly refuses several of your regular visitors for something harmless, openwaf eases that rule within minutes.
 
 ## Honeytokens
@@ -175,7 +176,9 @@ They are in `openwaf.yaml`. Only `upstream` is required. After a change, run `do
 | `mode` | `protect` refuses what doesn't fit, `watch` only shows what it would refuse | `protect` |
 | `trusted_proxies` | The addresses of nginx or a load balancer in front of openwaf | None |
 | `honeytokens` | Which bait to put out, see [Honeytokens](#honeytokens) | All of it |
-| `trusted_sources` | Your own tests: what they do counts as normal at once | None |
+| `trusted_sources` | Your own tests, and programs of partners: what they do counts as normal at once, and they are never asked to wait | None |
+| `limits` | Limits password guessing, and going through everything you have | On |
+| `login_failure` | How your app answers a wrong password. Only needed if it says so on a page without a password field, for example `"status=200"` | openwaf works it out |
 | `analyst` | Goes over the results once a day and improves the rules, for example with a temporary one against an attack under way | On |
 | `backstop` | How much the OWASP attack rules count: `off`, `shadow` for second opinions only, or `score` to raise suspicion as well | `shadow` |
 | `on_error` | What to do with a request if a check itself fails: let it through (`open`) or refuse it (`closed`) | `open` |
@@ -195,6 +198,7 @@ Usually there is nothing to do. `ow status` shows how far it is: in the first da
 | `ow status` says "Waiting for you" | openwaf isn't sure whether something is normal, or keeps refusing a regular visitor. Decide with `ow policy accept <id>` or `ow policy dismiss <id>`. |
 | A visitor says they were refused | Ask for the reference on their screen. `ow explain <reference>` shows why. If they were blocked, `ow client unblock <id>` lets them back in. |
 | You release a new version of your app | `ow map --release` |
+| A partner's program is asked to wait | It opens more than anyone else. Put its address in `trusted_sources`. A regular visitor for whom it's normal gets more room after two days. |
 | `ow status` shows refused regulars | They may have been refused by mistake. `ow policy log` shows which rules changed and why. openwaf repairs most of this itself. |
 | You changed `openwaf.yaml` | `docker compose restart` |
 
@@ -211,7 +215,7 @@ Usually there is nothing to do. `ow status` shows how far it is: in the first da
 ## What it can't do
 
 - **Stop everything.** Most attacks are refused, also in comments, but not all. Your app still has to handle what people type safely.
-- **Attacks that look like normal use**, such as trying stolen passwords. That is the next step.
+- **Very patient attackers.** Someone with thousands of addresses who tries a few passwords a minute, or opens a handful of orders from each, stays below the limits. They get much less than they would without openwaf, but not nothing. For accounts that matter, also ask for a second factor.
 - **More than one app:** run one openwaf for each.
 
 openwaf needs no outside service. Of what visitors type it stores only the shape, such as "a number of 3 digits", and a scrambled fingerprint.

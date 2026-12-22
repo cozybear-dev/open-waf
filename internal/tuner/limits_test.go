@@ -102,8 +102,22 @@ func TestLimitIsHardToRaise(t *testing.T) {
 			s.opens(6000+p, s.max()+1)
 		}
 	})
-	if m := s.max(); m > 8*leastItems {
-		t.Errorf("raised to %d in six days", m)
+	if m := s.max(); m < 2*leastItems || m > 4*leastItems {
+		t.Errorf("raised to %d in six days\n%s", m, s.log())
+	}
+}
+
+// Whoever took bait or tried attacks has no say in what is normal.
+func TestAttackersDontCount(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, func() {
+		for p := range 60 {
+			s.opens(6000+p, 200)
+			s.asks(6000+p, "/.env", false, "decoy:/.env")
+		}
+	})
+	if m := s.max(); m != leastItems {
+		t.Errorf("%d\n%s", m, s.log())
 	}
 }
 

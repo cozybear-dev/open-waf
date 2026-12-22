@@ -267,6 +267,7 @@ type Status struct {
 	Need     int
 	Refused  learn.Refusals // in the last week
 	Caught   learn.Caught   // in the last month
+	Items    map[string]policy.Items
 	Rules    map[string]Life
 	Held     []Held
 	Log      []Change
@@ -279,11 +280,11 @@ type Status struct {
 func (t *Tuner) Status() Status {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.st.status(t.policy.Version)
+	return t.st.status(t.policy)
 }
 
-func (s *state) status(version int) Status {
-	out := Status{Version: version, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Refused: s.Refused, Caught: s.Caught, Rules: map[string]Life{}, Log: slices.Clone(s.Log),
+func (s *state) status(p *policy.Policy) Status {
+	out := Status{Version: p.Version, Items: p.Items, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Refused: s.Refused, Caught: s.Caught, Rules: map[string]Life{}, Log: slices.Clone(s.Log),
 		Proposals: slices.Clone(s.Proposals), Looked: s.Looked, Temporary: slices.Clone(s.Temporary)}
 	for k, l := range s.Rules {
 		out.Rules[k] = *l
@@ -305,7 +306,7 @@ func ReadStatus(cfg *config.Config) (Status, error) {
 	}
 	p := policy.NewStore(filepath.Join(cfg.DataDir, "policy", "current.json"))
 	err = p.Reload()
-	return st.status(p.Current().Version), err
+	return st.status(p.Current()), err
 }
 
 // Accept applies a change that was waiting for the operator.

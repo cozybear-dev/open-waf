@@ -22,6 +22,7 @@ import (
 	"openwaf/internal/control"
 	"openwaf/internal/features"
 	"openwaf/internal/learn"
+	"openwaf/internal/limits"
 	"openwaf/internal/mapper"
 	"openwaf/internal/policy"
 	"openwaf/internal/proxy"
@@ -125,6 +126,9 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 		modes[l.Rule.Mode]++
 	}
 	fmt.Fprintf(w, "Rules\t%d blocking, %d raising suspicion, %d on trial\n", modes[policy.Block], modes[policy.Score], modes[policy.Shadow])
+	if cfg.Limits {
+		fmt.Fprintf(w, "Limits\ton sign-ins, and on how much visitors open of %d pages\n", len(s.Items))
+	}
 	list, err := clients.ReadSnapshot(filepath.Join(cfg.DataDir, "clients.json"), time.Now())
 	if err != nil {
 		return err
@@ -288,6 +292,19 @@ func policyCmd(_ context.Context, cfg *config.Config, args []string, out, _ io.W
 				note = "pinned"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", k, l.Rule.Mode, accepts, note)
+		}
+		if len(s.Items) > 0 {
+			fmt.Fprintln(w, "\nPAGE\tDIFFERENT ONES IN AN HOUR\tFOR REGULARS\tMORE ROOM FOR")
+			for _, k := range slices.Sorted(maps.Keys(s.Items)) {
+				l, more := s.Items[k], []string{}
+				for _, who := range slices.Sorted(maps.Keys(l.Own)) {
+					more = append(more, fmt.Sprintf("%s (%d)", who, l.Own[who]))
+				}
+				if k == policy.Missing {
+					k = "addresses that aren't there"
+				}
+				fmt.Fprintf(w, "%s\t%d\t%d\t%s\n", k, l.Max, l.Max*limits.RegularShare, strings.Join(more, ", "))
+			}
 		}
 		return w.Flush()
 	case "log":

@@ -93,12 +93,12 @@ func (t *Tuner) limitItems(w *learn.Window, now time.Time) {
 		case l.Max == 0:
 			l.Max, l.At = want, now
 			l.Rev++
-			t.note("", fmt.Sprintf("visitors can open %d different ones of %s in an hour", want, name), fmt.Sprintf("more than %d is not normal", normal))
+			t.note("", fmt.Sprintf("visitors can open %d different ones of %s in an hour", want, name), fmt.Sprintf("hardly anyone opens more than %d", normal))
 		// Not too fast, or patient attackers could raise it a bit more every hour.
 		case 4*want > 5*l.Max && since > itemDays*day, 5*want < 3*l.Max && since > 7*day:
 			l.Max, l.At = min(want, 2*l.Max), now
 			l.Rev++
-			t.note("", fmt.Sprintf("visitors can open %d different ones of %s in an hour", l.Max, name), fmt.Sprintf("%d is normal now", normal))
+			t.note("", fmt.Sprintf("visitors can open %d different ones of %s in an hour", l.Max, name), fmt.Sprintf("hardly anyone opens more than %d now", normal))
 		}
 		if l.Max == 0 {
 			if t.st.Items[page] != nil || !l.At.IsZero() {

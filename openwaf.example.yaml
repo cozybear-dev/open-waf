@@ -52,6 +52,16 @@ honeytokens:
   inject_html: true              # a hidden comment and link in pages, and a line in robots.txt
   cookie: true                   # a cookie that only a tamperer would change
 
+# Asks those to wait who fail to sign in again and again, or who open far more
+# different orders, articles or profiles than your visitors do.
+limits: true
+
+# How your app answers a sign-in that fails: a status, an address it sends the
+# visitor to, or both, such as "status=302 redirect=/login". openwaf understands
+# most apps without this. It is needed if yours shows the error on a page without
+# a password field.
+login_failure: ""
+
 # Goes over the results once a day and proposes changes, which are tested before
 # they count. It is part of openwaf and uses no network.
 analyst: true
