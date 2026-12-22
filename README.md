@@ -121,7 +121,7 @@ openwaf learns from your visitors, so they have to come in through it.
 
 **If your app does its own HTTPS**, the simplest is to put nginx or Caddy in front, as above.
 
-**Rather look before you leap?** Set `mode: watch` in `openwaf.yaml`. openwaf then learns as usual but refuses nobody, and `ow status` shows what it would have refused, and how many of those were regular visitors. When you're happy with that, change it to `mode: protect`.
+**Rather look before you leap?** Set `mode: watch` in `openwaf.yaml`. openwaf then learns as usual but refuses nobody, and `ow status` shows what it would have refused, and how many of those were regular visitors. That is updated every hour. When you're happy with that, change it to `mode: protect`.
 
 **Then close the direct way to your app**, so that nobody can go around openwaf. Its own port shouldn't be reachable from the internet.
 

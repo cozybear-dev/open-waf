@@ -211,7 +211,7 @@ func Report(dir string) ([]byte, error) {
 				p("| %s | %s | %s | %s |", r.Tool, target, r.outcome(), o.outcome())
 			}
 		}
-		p("")
+		p("\nThe remarks that remain are about the app itself, such as missing headers. A firewall doesn't change those, nor the version numbers that an app mentions.\n")
 	}
 
 	if t, err := readAll[TextsResult](filepath.Join(dir, "texts.json")); err != nil {
@@ -276,7 +276,18 @@ func (r *ToolResult) outcome() string {
 		late = ", out of time"
 	}
 	if r.Tool != "sqlmap" {
-		return fmt.Sprintf("%d findings, %d serious%s", r.Findings, r.Serious, late)
+		var names []string
+		for _, id := range r.IDs {
+			for _, level := range []string{"critical: ", "high: "} {
+				if name, ok := strings.CutPrefix(id, level); ok {
+					names = append(names, name)
+				}
+			}
+		}
+		if len(names) == 0 {
+			return fmt.Sprintf("nothing serious, %d remarks%s", r.Findings, late)
+		}
+		return fmt.Sprintf("**%s**, and %d remarks%s", strings.Join(names, ", "), r.Findings-len(names), late)
 	}
 	switch {
 	case r.Rows > 0:

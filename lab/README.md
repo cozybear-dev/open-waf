@@ -39,6 +39,7 @@ Results and downloads go to `~/.cache/openwaf-lab`. If the traffic part is stopp
 
 - The websites' traffic was recorded by a few people. Here some sixty visitors repeat it, so there is less variety than in real life.
 - The visitors of the apps follow a script. Real people do stranger things.
+- nuclei knocks Juice Shop over now and then, so its result there says little.
 - The attack collection is public, and mostly of the kind that the OWASP rules were written for. That flatters those rules, and attackers write new ones.
 
 ## Safety
