@@ -2,7 +2,7 @@
 
 To set it up, start with the [README](../README.md). This page is for looking things up.
 
-[Commands](#commands) · [How it learns](#how-it-learns) · [How it treats visitors](#how-it-treats-visitors) · [The analyst](#the-analyst) · [What it stores](#what-it-stores) · [Docker and visitors' addresses](#docker-and-visitors-addresses) · [How well it works](#how-well-it-works) · [Speed](#speed) · [Limits](#limits) · [What is built](#what-is-built) · [Development](#development)
+[Commands](#commands) · [How it learns](#how-it-learns) · [Honeytokens](#honeytokens) · [How it treats visitors](#how-it-treats-visitors) · [The analyst](#the-analyst) · [What it stores](#what-it-stores) · [Docker and visitors' addresses](#docker-and-visitors-addresses) · [How well it works](#how-well-it-works) · [Speed](#speed) · [Limits](#limits) · [What is built](#what-is-built) · [Development](#development)
 
 ## Commands
 
@@ -46,6 +46,21 @@ For every input of every page the tuner works out what real visitors send: whole
 
 **After you release a new version** of your app, run `openwaf map --release`. New parameters then don't count against anyone for two days.
 
+## Honeytokens
+
+The [README](../README.md#honeytokens) says what they are and how to set them. This is how they work.
+
+- **Bait paths.** Built in are `/.env`, `/.env.local`, `/.env.production`, `/.git/config`, `/.aws/credentials`, `/.ssh/id_rsa`, `/.vscode/sftp.json`, `/wp-login.php`, `/wp-config.php.bak`, `/phpmyadmin/index.php`, `/actuator/env`, `/backup.sql`, `/dump.sql`, `/config.php.bak` and `/server-status`. The analyst adds others that only attackers ask for, and `honeytokens.paths` adds yours. A path only counts when your app's own answer shows that the page isn't there, so real pages never do.
+- **Made-up files.** For `.env` files, `/.git/config`, `.json`, `.sql` and `.php.bak` files, the visitor gets a made-up file instead of your app's "not found". Other bait paths, and your own unless they end like that, just answer what your app answers. The password is worked out from the address that asked, so nothing has to be stored to recognise it.
+- **Where a made-up password counts.** In a password field of a form or in JSON, in `Authorization`, and in headers such as `X-Api-Key`. Not in a link, an ordinary text field or anything another website sent, so nobody can get someone else blocked with it. It is recognised for as long as the key in `data_dir` stays the same.
+- **Traps in pages.** They go into whole HTML pages that a browser opens, for visitors who aren't regulars yet. Each visitor gets their own address, which works for that visitor only, today and tomorrow. So passing one on does no harm. Pages that shared caches may keep, downloads and pieces of pages stay as they are, and in pages of frameworks such as Next.js and Nuxt only the comment is added. A page with traps is marked as private to that visitor.
+- **`robots.txt`** gets the line only if your app has that file. Search engines then stay away from the traps.
+- **The cookie** turns itself off if your app uses the same name.
+- **Not blocked:** search engines (checked by DNS), and visitors who were sent there by another website, by a link or an image. On sites without HTTPS browsers say less about where a request came from, so a determined site could still manage it there.
+- **Regular visitors** get one mistake with a bait path before a block.
+- **Bait that catches the wrong people** is taken away for a month by the analyst: when regular visitors keep walking into it or, for traps in pages, newcomers from three networks who do nothing else wrong. `openwaf status` shows it, and `openwaf policy undo <P...>` brings the bait back.
+- **In watch mode** nothing is added to pages or `robots.txt` and no files are made up. Bait paths and the cookie are only logged.
+
 ## How it treats visitors
 
 Suspicion builds up per visitor and halves every 30 minutes.
@@ -59,10 +74,8 @@ Suspicion builds up per visitor and halves every 30 minutes.
 | 4 Short block | 10 minutes |
 | 5 Long block | 1 hour, doubling each time, up to 7 days |
 
-- **Bait paths**, such as `/.env` or `/wp-login.php`, lead to a short block, but only when your app's own answer shows the page isn't there. Real pages never count, and neither do search engines.
-- **A bait cookie** that only a tamperer would change leads to a long block. It turns itself off if your app uses the same name.
-- **Established visitors**, known for a day with 20 or more successful requests, keep working even when someone else at their address is blocked. They also get one mistake with bait before a block.
-- **Other websites can't trip bait for your visitors** by embedding a link or image. On sites without HTTPS browsers say less about where a request came from, so a determined site could still manage it there.
+- **[Honeytokens](#honeytokens)** lead to a short block, and changing the cookie or using a made-up password to a long one.
+- **Regular visitors**, known for a day with 20 or more successful requests, keep working even when someone else at their address is blocked.
 
 **The second opinion.** The OWASP attack rules know most known attacks, but on their own they misjudge honest visitors now and then. So openwaf asks them only about values that are unusual for their field: values that don't fit the learned rule, or that hold signs nobody uses there. If both agree, the request is refused. That also works for rules that aren't blocking yet, from `score` on, and in free text.
 
@@ -155,7 +168,9 @@ These vary by a millisecond or two between runs. Flat out, it handled about 12,0
 - The model of field names knows English and little else. About other names it has no opinion, and then openwaf goes by the traffic alone. It has blind spots too: it takes `house_number` for a whole number.
 - Fields such as phone numbers and postal codes accept any short text without attack signs. An attack that needs no such signs gets through there, and it is up to your app to handle it.
 - Attackers with ten or more visitors in several networks who behave well for days can have up to three attack rules switched off on a quiet page, and some of the visible bait taken away, for a month at a time. Learned rules and hidden bait such as `/.env` stay.
-- `login_failure`, `webhook` and `honeytokens.inject_html` are accepted in the configuration but do nothing yet.
+- Attackers with visitors in three networks who look around first can have the hidden link or comment taken away, for a month at a time.
+- Someone who knows openwaf can recognise its traps, and leave them alone.
+- `login_failure` and `webhook` are accepted in the configuration but do nothing yet.
 
 ## What is built
 
@@ -164,7 +179,8 @@ These vary by a millisecond or two between runs. Flat out, it handled about 12,0
 | 1. Proxy | Forwarding, bait, staged blocking, privacy-safe logs | Working |
 | 2. Learning | Maps the app, learns normal use, enforces it, undoes its own mistakes | Working |
 | 3. Analyst | Looks over the results once a day and proposes changes, which are tested before they count | Working |
-| 4. Deeper traps | Bait links in pages, fake secrets, limits on password stuffing and data harvesting | Next |
+| 4. Deeper traps | Traps in pages, made-up passwords, bait of your own | Working |
+| | Limits on password stuffing and data harvesting | Next |
 
 The full design is in [superpowers/specs](superpowers/specs/2026-12-21-open-waf-design.md).
 

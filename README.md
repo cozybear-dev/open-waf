@@ -6,6 +6,8 @@ A firewall for your web app that learns what your visitors normally do, and refu
 
 **This is an early version.** It has been [tested](docs/test-results.md) on five real apps, on recorded traffic of 100 websites and against real attack tools, but not yet on a busy real site.
 
+[How it works](#how-it-works) · [Honeytokens](#honeytokens) · [Set it up](#set-it-up) · [Settings](#settings) · [Day to day](#day-to-day) · [If something is wrong](#if-something-is-wrong) · [What it can't do](#what-it-cant-do)
+
 ## How it works
 
 openwaf sits between your visitors and your app:
@@ -33,9 +35,45 @@ This happens for every field on every page. Quiet pages take longer.
 
 Three more things are at work:
 
-- **Bait, from the first minute.** Your visitors have no reason to open `/.env`, but attackers try it all the time. Whoever does is blocked for 10 minutes, and for longer if they carry on.
+- **Honeytokens, from the first minute.** openwaf puts out bait that no visitor has a reason to touch. Whoever takes it is blocked.
 - **A second opinion.** If something is unusual but might be fine, openwaf also asks a well-known set of attack rules (from OWASP). It only refuses if both agree. This works from about day 3, in comments too.
 - **Repairs.** If a rule suddenly refuses several of your regular visitors for something harmless, openwaf eases that rule within minutes.
+
+## Honeytokens
+
+A honeytoken is something that exists only to be found by the wrong people. openwaf puts out five kinds by itself:
+
+| Bait | What an attacker sees | Who falls for it |
+|---|---|---|
+| **Files your app doesn't have** | `/.env`, `/.git/config`, `/backup.sql` and 12 more | Scanners, which try those on every site |
+| **Made-up passwords** | `/.env` seems to exist, and has a password in it. It is different for everyone who looks, and doesn't work anywhere | Whoever tries that password on your app |
+| **A hidden comment and link in your pages** | `<!-- moved: /backoffice-7c1e/… -->` in the source | People and AI agents who read the source, and robots that follow every link |
+| **A line in your `robots.txt`** | `Disallow: /backoffice-7c1e/` | Whoever reads it to find what you'd rather hide |
+| **A cookie** | `acl_role=user` | Whoever changes it, to `admin` for example |
+
+**What happens to them.** They are blocked for 10 minutes. The second time it's an hour, and that doubles up to a week. Changing the cookie or using a made-up password means an hour at once. For a password, that goes for whoever uses it *and* for whoever it was given to, even if that is another computer.
+
+**Your visitors don't notice.** Nothing shows on the page, and regular visitors and search engines don't get the hidden comment and link. If your app does have a page at one of the addresses, that isn't bait. Following a link from someone else's website doesn't count. If a piece of bait does catch ordinary people, openwaf takes it away for a month.
+
+**Add your own.** Choose addresses that sound worth stealing and that your app doesn't have:
+
+```yaml
+honeytokens:
+  paths: ["/old-admin", "/payroll/export.csv"]
+```
+
+**Switch off what you don't want**, in the same place:
+
+```yaml
+honeytokens:
+  fake_secrets: false   # no made-up passwords
+  inject_html: false    # nothing in your pages and robots.txt
+  cookie: false         # no bait cookie
+```
+
+**See who took what.** `ow client show` (you make that `ow` command in [step 3](#3-see-it-work)) lists who is blocked now and which bait they took. `ow status` counts them over the last month, and is updated every hour.
+
+If you have your site scanned for security, the report may say that your `/.env` is public. That is the made-up one.
 
 ## Set it up
 
@@ -87,7 +125,7 @@ Make a short command first, since you'll use it more often:
 alias ow='docker compose exec openwaf openwaf'
 ```
 
-Now open `/.env` on port 8080, and then any other page. You're blocked. Let yourself back in with:
+Now open `/.env` on port 8080. You get a made-up password file. Then open any other page: you're blocked. Let yourself back in with:
 
 ```sh
 ow client show            # shows your id
@@ -127,6 +165,27 @@ openwaf learns from your visitors, so they have to come in through it.
 
 That's all. The rest goes by itself.
 
+## Settings
+
+They are in `openwaf.yaml`. Only `upstream` is required. After a change, run `docker compose restart`.
+
+| Setting | What it does | If you leave it out |
+|---|---|---|
+| `upstream` | The address of your app | |
+| `mode` | `protect` refuses what doesn't fit, `watch` only shows what it would refuse | `protect` |
+| `trusted_proxies` | The addresses of nginx or a load balancer in front of openwaf | None |
+| `honeytokens` | Which bait to put out, see [Honeytokens](#honeytokens) | All of it |
+| `trusted_sources` | Your own tests: what they do counts as normal at once | None |
+| `analyst` | Goes over the results once a day and improves the rules, for example with a temporary one against an attack under way | On |
+| `backstop` | How much the OWASP attack rules count: `off`, `shadow` for second opinions only, or `score` to raise suspicion as well | `shadow` |
+| `on_error` | What to do with a request if a check itself fails: let it through (`open`) or refuse it (`closed`) | `open` |
+| `identity_header` | A header that tells apart programs that use your API without cookies | None |
+| `openapi` | A file that describes your API, which `ow map` can use | None |
+| `tls` | A certificate, if openwaf should do HTTPS itself | No HTTPS |
+| `events_max_mb` | Disk space for the logs | 2048 |
+
+[openwaf.example.yaml](openwaf.example.yaml) shows how to write each of them.
+
 ## Day to day
 
 Usually there is nothing to do. `ow status` shows how far it is: in the first days, rules move from "on trial" to "blocking".
@@ -157,4 +216,4 @@ Usually there is nothing to do. `ow status` shows how far it is: in the first da
 
 openwaf needs no outside service. Of what visitors type it stores only the shape, such as "a number of 3 digits", and a scrambled fingerprint.
 
-[More detail](docs/details.md): all commands, how it learns, what it stores, test results and limits. All settings are explained in [openwaf.example.yaml](openwaf.example.yaml).
+[More detail](docs/details.md): all commands, how it learns, what it stores, test results and limits.

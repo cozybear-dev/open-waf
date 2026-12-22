@@ -591,10 +591,10 @@ func (p *Proxy) respond(res *http.Response) error {
 		}
 	}
 	if action == "pass" {
-		if p.mayPlant(c, res.Request) {
-			p.plant(c, res)
-		} else if p.isRobots(res.Request) {
+		if p.isRobots(res.Request) {
 			p.keepOut(c, res)
+		} else if p.mayPlant(c, res.Request) {
+			p.plant(c, res)
 		}
 	}
 	p.introduce(c, res)

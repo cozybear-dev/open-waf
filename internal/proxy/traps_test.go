@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -156,10 +157,12 @@ func TestNobodyElseIsCaughtByATrap(t *testing.T) {
 func TestRobotsAreToldToStayOut(t *testing.T) {
 	t.Parallel()
 	p, _ := setup(t, site, quiet)
-	w := do(p, "GET", "/robots.txt", attacker, "", "Accept-Encoding", "gzip")
 	want := "User-agent: *\nDisallow: /cart\n\nUser-agent: *\nDisallow: " + p.traps.Folder() + "/\n"
-	if w.Body.String() != want || w.Header().Get("Content-Length") != "" && w.Header().Get("Content-Length") != "82" && w.Body.Len() == 0 {
-		t.Errorf("%q", w.Body)
+	for _, h := range [][]string{{"Accept-Encoding", "gzip"}, append([]string{"Accept-Encoding", "gzip, br"}, browser...)} {
+		w := do(p, "GET", "/robots.txt", attacker, "", h...)
+		if n := w.Header().Get("Content-Length"); w.Body.String() != want || (n != "" && n != strconv.Itoa(len(want))) {
+			t.Errorf("%v: %q (%s)", h, w.Body, n)
+		}
 	}
 	if do(p, "GET", p.traps.Folder()+"/", attacker, ""); stageOf(p, attacker) != 4 {
 		t.Errorf("whoever looks there anyway is at stage %d", stageOf(p, attacker))

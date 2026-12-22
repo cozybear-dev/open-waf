@@ -147,7 +147,7 @@ func (p *Proxy) keepOut(c *call, res *http.Response) {
 // makeUp answers a request for bait with a made-up file, so that whoever wanted
 // a password gets one. Using it gives them away, from wherever they do.
 func (p *Proxy) makeUp(c *call, res *http.Response) {
-	if !p.cfg.Honeytokens.FakeSecrets || p.cfg.Watching() || res.Request.Method != http.MethodGet || decoy.CrawlerDomains(res.Request.UserAgent()) != nil {
+	if !p.cfg.Honeytokens.FakeSecrets || p.cfg.Watching() || c.trusted || res.Request.Method != http.MethodGet || decoy.CrawlerDomains(res.Request.UserAgent()) != nil {
 		return
 	}
 	kind, text, ok := p.traps.File(c.bait, res.Request.Host, p.traps.Secret(c.id.Addr))

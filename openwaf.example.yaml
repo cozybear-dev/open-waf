@@ -38,11 +38,19 @@ on_error: open
 # altogether, second opinions included.
 backstop: { mode: shadow }
 
+# How much of the body of a request is looked at, in bytes.
+max_inspect_bytes: 1048576
+
 # Disk space for event logs. The oldest go first.
 events_max_mb: 2048
 
+# Bait: things no visitor has a reason to touch, so whoever does is blocked. The
+# README says how it works. All of it is on unless you switch it off here.
 honeytokens:
-  cookie: true                   # a bait cookie that only a tamperer would change
+  paths: []                      # more bait addresses, next to the 15 built in: ["/old-admin", "/payroll/export.csv"]
+  fake_secrets: true             # bait such as /.env answers with a made-up password, which is recognised when used
+  inject_html: true              # a hidden comment and link in pages, and a line in robots.txt
+  cookie: true                   # a cookie that only a tamperer would change
 
 # Goes over the results once a day and proposes changes, which are tested before
 # they count. It is part of openwaf and uses no network.
