@@ -64,7 +64,7 @@ attack() {
     # The tools' addresses are trusted, so that sqlmap can pose as many visitors.
     printf 'upstream: "http://%s:%s"\nlisten: ":%s"\ndata_dir: /data\ntrusted_proxies: ["172.16.0.0/12", "192.168.0.0/16"]\n' "$app" "$port" "$port" > "$data/openwaf.yaml"
     docker rm -f "$name" >/dev/null 2>&1 || true
-    docker run -d --name "$name" --network openwaf-lab_lab --cpus 2 --memory 512m --read-only --cap-drop ALL -u "$(id -u):$(id -g)" -v "$data:/data" openwaf-lab-waf proxy -c /data/openwaf.yaml >/dev/null
+    docker run -d --name "$name" --network openwaf-lab_lab --cpus 2 --cpu-shares 128 --memory 512m --read-only --cap-drop ALL -u "$(id -u):$(id -g)" -v "$data:/data" openwaf-lab-waf proxy -c /data/openwaf.yaml >/dev/null
     wafs+=("$name")
     hosts+=(--add-host "$host:$(address "$name")")
   done <<'APPS'
@@ -77,7 +77,7 @@ APPS
   sleep 5 # for openwaf to see which bait the app doesn't have
   [[ -n "${OPENWAF_LAB_TARGET:-}" ]] || rm -f "$out/$tool-$via.json" "$out/$tool-$via.log"
   local failed=0
-  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 3 --memory 2500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json" "${OPENWAF_LAB_TARGET:-}" || failed=1
+  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 3 --cpu-shares 128 --memory 2500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json" "${OPENWAF_LAB_TARGET:-}" || failed=1
   if (( ${#wafs[@]} )); then docker rm -f "${wafs[@]}" >/dev/null; fi
   return $failed
 }

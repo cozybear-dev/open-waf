@@ -8,6 +8,7 @@ x-limits: &limits
   restart: "no"
   mem_limit: 768m
   cpus: 4
+  cpu_shares: 128
 
 services:
   db:

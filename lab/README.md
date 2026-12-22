@@ -44,6 +44,6 @@ Results and downloads go to `~/.cache/openwaf-lab`. If the traffic part is stopp
 
 ## Safety
 
-The apps and tools share a Docker network without a way out, and no port is open on your machine. The tools only know the lab's own addresses. Everything has a limit on processors and memory; `OPENWAF_LAB_CPUS=8` allows more.
+The apps and tools share a Docker network without a way out, and no port is open on your machine. The tools only know the lab's own addresses. Everything has a limit on processors and memory, and other work on the machine goes first; `OPENWAF_LAB_CPUS=8` allows more.
 
 Images are pinned by digest, downloads by checksum and tools by version. `lab/make-data.py` made the texts and shows how.
