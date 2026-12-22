@@ -59,8 +59,9 @@ services:
     image: bkimminich/juice-shop@sha256:c8288fd89be5f223479806211603c3de10c62fc650bba101772f2aef5abeef0d
     entrypoint: ["/nodejs/bin/node", "/lab/juice-shop.js"]
     volumes: ["./apps:/lab:ro"]
-    tmpfs: [/mem]
-    mem_limit: 2g # scanners make it fall over otherwise
+    tmpfs: ["/mem:mode=1777"] # Docker forgets the mode on a restart otherwise
+    mem_limit: 2g
+    restart: on-failure # nuclei knocks it over
     healthcheck: { test: [CMD, /nodejs/bin/node, -e, "fetch('http://localhost:3000/rest/admin/application-version').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 3s, retries: 60 }
 
   dvwa:
