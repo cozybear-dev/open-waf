@@ -116,12 +116,13 @@ type state struct {
 	NoBait     []string             `json:"no_bait,omitempty"`    // and taken out
 	NoTraps    []string             `json:"no_traps,omitempty"`   // the same for traps in pages and bait from the settings
 	Exclusions []policy.Exclusion   `json:"exclusions,omitempty"` // added on a proposal
+	Items      map[string]*limit    `json:"items,omitempty"`      // how much visitors may open
 	Temporary  []Temporary          `json:"temporary,omitempty"`
 	Added      map[string]time.Time `json:"added,omitempty"` // when bait and exclusions were
 }
 
 func newState() *state {
-	return &state{Rules: map[string]*Life{}, Known: map[string][]string{}, Flags: map[string][]string{}, Held: map[string]*Held{}, Apart: map[string]time.Time{}, Added: map[string]time.Time{}}
+	return &state{Rules: map[string]*Life{}, Known: map[string][]string{}, Flags: map[string][]string{}, Held: map[string]*Held{}, Items: map[string]*limit{}, Apart: map[string]time.Time{}, Added: map[string]time.Time{}}
 }
 
 func loadState(path string) (*state, bool, error) {

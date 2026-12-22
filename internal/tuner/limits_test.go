@@ -1,0 +1,212 @@
+package tuner
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"openwaf/internal/breaker"
+	"openwaf/internal/events"
+	counting "openwaf/internal/limits"
+	"openwaf/internal/policy"
+	"openwaf/internal/proxy"
+)
+
+const orders = "/orders/{int}"
+
+// opens is person p looking at n different orders within an hour. The proxy's
+// counting is left out; only what it would write down for the last one matters.
+func (s *site) opens(p, n int, opt ...func(*events.Event)) {
+	key := fmt.Sprintf("%016x", p+1)
+	e := events.Event{T: s.now, Ref: events.NewRef(s.now), Client: "c_" + key, Addr: "a_" + key, Net: fmt.Sprintf("n_%016x", p/2+1), Est: p < 5000,
+		Action: "pass", Method: "GET", Route: "/orders/{int}", Status: 200, Policy: s.pol.Current().Version, Items: &events.Items{Page: orders, N: n}}
+	for _, f := range opt {
+		f(&e)
+	}
+	for range 5 {
+		s.w.Write(e)
+	}
+}
+
+func (s *site) max() int { return s.pol.Current().Items[orders].Max }
+
+// week lets people look at orders for some days, one to four in an hour.
+func (s *site) orderDays(d float64, people int, also func()) {
+	for range int(d * 4) {
+		for p := range people {
+			s.opens(p, 1+p%4)
+		}
+		if also != nil {
+			also()
+		}
+		s.step(6 * time.Hour)
+	}
+}
+
+func TestLimitIsLearned(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(3, 60, nil)
+	if m := s.max(); m != 0 {
+		t.Fatalf("a limit of %d after three days", m)
+	}
+	s.orderDays(2, 60, nil)
+	if m := s.max(); m != leastItems {
+		t.Fatalf("%d\n%s", m, s.log())
+	}
+	if mean := s.pol.Current().Items[orders].Mean; mean < 2 || mean > 3 {
+		t.Errorf("mean %v", mean)
+	}
+	s.restart()
+	s.orderDays(0.5, 60, nil)
+	if m := s.max(); m != leastItems {
+		t.Errorf("%d after a restart", m)
+	}
+}
+
+func TestLimitFollowsWhatPeopleDo(t *testing.T) {
+	s := newSite(t)
+	for range 5 * 4 {
+		for p := range 60 {
+			s.opens(p, 10+p%10)
+		}
+		s.step(6 * time.Hour)
+	}
+	if m := s.max(); m < 5*17 || m > 5*19 {
+		t.Errorf("%d\n%s", m, s.log())
+	}
+}
+
+func TestFewNetworksGetNoLimit(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(10, 8, nil) // four networks
+	if m := s.max(); m != 0 {
+		t.Errorf("%d", m)
+	}
+}
+
+// Attackers who look like good visitors, in four networks, open ever more.
+func TestLimitIsHardToRaise(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(5, 60, nil)
+	s.orderDays(10, 60, func() {
+		for p := range 8 {
+			s.opens(6000+p, s.max()+1)
+		}
+	})
+	if m := s.max(); m != leastItems {
+		t.Errorf("%d\n%s", m, s.log())
+	}
+	s.orderDays(6, 60, func() { // now they have many
+		for p := range 60 {
+			s.opens(6000+p, s.max()+1)
+		}
+	})
+	if m := s.max(); m > 8*leastItems {
+		t.Errorf("raised to %d in six days", m)
+	}
+}
+
+// Someone at the back office goes through hundreds a day, and so do all the
+// people behind one address.
+func TestRoomForThoseWhoNeedIt(t *testing.T) {
+	s := newSite(t)
+	shared := func(e *events.Event) { e.Client, e.Addr = "a_00000000000000aa", "a_00000000000000aa" }
+	inOffice := func(e *events.Event) { e.Addr = "a_00000000000000aa" }
+	s.orderDays(6, 60, func() {
+		s.opens(3, 300)
+		s.opens(6001, 300) // not a regular
+		s.opens(6500, 200, shared)
+		for p := range 4 {
+			s.opens(70+p, 2, inOffice)
+		}
+	})
+	own := s.pol.Current().Items[orders].Own
+	if own["c_0000000000000004"] != 600 || own["a_00000000000000aa"] != 400 || len(own) != 2 {
+		t.Errorf("%v\n%s", own, s.log())
+	}
+	if m := s.max(); m != leastItems {
+		t.Errorf("%d", m)
+	}
+}
+
+// A regular whose work changes is held up at most a day or two.
+func TestRegularWhoNeedsMoreLater(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, nil)
+	limited := func(e *events.Event) { e.Action, e.Status, e.Reasons = "limit", 429, []string{"items:" + orders} }
+	s.orderDays(2, 60, func() { s.opens(3, counting.RegularShare*leastItems+1, limited) })
+	if own := s.pol.Current().Items[orders].Own["c_0000000000000004"]; own < 2*counting.RegularShare*leastItems {
+		t.Errorf("%d\n%s", own, s.log())
+	}
+}
+
+func TestLimitThatHeldUpRegularsIsLearnedAnew(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, nil)
+	b, err := breaker.Load(proxy.BreakerPath(s.cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, rev := breaker.Items+orders, s.pol.Current().Items[orders].Rev
+	for p := range 4 {
+		b.Refused(name, rev, name, fmt.Sprint("c_", p), fmt.Sprint("n_", p), s.now)
+	}
+	busy := func() {
+		for p := range 60 {
+			s.opens(p, 60)
+		}
+	}
+	busy()
+	s.step(time.Hour)
+	if m := s.max(); m != 0 {
+		t.Fatalf("still %d\n%s", m, s.log())
+	}
+	s.orderDays(2, 0, busy)
+	if m := s.max(); m != 0 {
+		t.Errorf("%d too soon", m)
+	}
+	s.orderDays(2, 0, busy)
+	if m := s.max(); m != 300 {
+		t.Errorf("%d in the end\n%s", m, s.log())
+	}
+	if r := s.pol.Current().Items[orders].Rev; r == rev {
+		t.Error("the new limit is still paused")
+	}
+}
+
+func TestLimitsGoBackWithTheRest(t *testing.T) {
+	s := newSite(t)
+	s.days(6, 60, 2, small)
+	before := s.pol.Current().Version
+	s.orderDays(6, 60, nil)
+	if s.max() == 0 {
+		t.Fatal("setup")
+	}
+	if err := s.tuner.Rollback(before); err != nil {
+		t.Fatal(err)
+	}
+	s.pol.Reload()
+	s.orderDays(2, 60, nil)
+	if m := s.max(); m != 0 {
+		t.Errorf("back within two days: %d", m)
+	}
+	if !strings.Contains(s.log(), "back to version") {
+		t.Error(s.log())
+	}
+}
+
+func TestMissingHasALimitToo(t *testing.T) {
+	s := newSite(t)
+	missing := func(e *events.Event) { e.Status, e.Items.Page = 404, policy.Missing }
+	for range 5 * 4 {
+		for p := range 60 {
+			s.opens(p, 1, missing)
+			s.visit(p, "1")
+		}
+		s.step(6 * time.Hour)
+	}
+	if m := s.pol.Current().Items[policy.Missing].Max; m != leastMissing {
+		t.Errorf("%d\n%s", m, s.log())
+	}
+}

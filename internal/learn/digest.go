@@ -48,6 +48,7 @@ type digest struct {
 	Clients []client          `json:"clients"`
 	Routes  map[string]*route `json:"routes"` // by method and shape
 	Lost    map[string][]int  `json:"lost"`   // addresses the app didn't know, with some of those who asked
+	Items   map[string]*items `json:"items"`  // how much of a page visitors went through
 
 	byKey map[string]int
 	added map[string]int // new fields by route and client
@@ -124,7 +125,7 @@ type miss struct {
 }
 
 func newDigest(start time.Time) *digest {
-	return &digest{digestHead: digestHead{start, map[string][]time.Time{}, maxAskers, 1}, Routes: map[string]*route{}, Lost: map[string][]int{}, byKey: map[string]int{}, added: map[string]int{}}
+	return &digest{digestHead: digestHead{start, map[string][]time.Time{}, maxAskers, 1}, Routes: map[string]*route{}, Lost: map[string][]int{}, Items: map[string]*items{}, byKey: map[string]int{}, added: map[string]int{}}
 }
 
 func (d *digest) client(e *events.Event) int {
@@ -159,6 +160,7 @@ func (d *digest) add(e *events.Event, shape string) {
 	if ok && e.Points < 5 { // attacks that get through don't earn anyone a good name
 		c.OK++
 	}
+	d.opened(e, ci)
 	if e.Status == 404 || e.Status == 410 {
 		d.lost(strings.ToLower(shape), ci)
 	}
@@ -453,7 +455,7 @@ func (s *Store) periods() (out []time.Time) {
 	return out
 }
 
-// A digest file holds its head, its clients, its routes and the lost on lines, so
+// A digest file holds its head, its clients, its routes, the lost and the items on lines, so
 // the first parts can be read without the rest.
 func (s *Store) read(at time.Time, lines int, into ...any) error {
 	f, err := os.Open(s.path(at))
@@ -469,8 +471,8 @@ func (s *Store) read(at time.Time, lines int, into ...any) error {
 	in := bufio.NewReaderSize(z, 1<<16)
 	for i := range lines {
 		line, err := in.ReadBytes('\n')
-		if err == io.EOF && i == 3 {
-			return nil // written before there was a fourth line
+		if err == io.EOF && i >= 3 {
+			return nil // written before there were more lines
 		}
 		if err != nil {
 			return errors.Join(io.ErrUnexpectedEOF, err)
@@ -488,7 +490,7 @@ func (s *Store) load(at time.Time) *digest {
 	}
 	d := newDigest(at)
 	d.Askers, d.Signs = 0, 0 // unless the file says so
-	if err := s.read(at, 4, &d.digestHead, &d.Clients, &d.Routes, &d.Lost); err != nil {
+	if err := s.read(at, 5, &d.digestHead, &d.Clients, &d.Routes, &d.Lost, &d.Items); err != nil {
 		d = newDigest(at)
 	}
 	for i, c := range d.Clients {
@@ -506,7 +508,7 @@ func (s *Store) save(d *digest) error {
 	}
 	z, _ := zstd.NewWriter(f, zstd.WithEncoderConcurrency(1))
 	enc := json.NewEncoder(z)
-	err = errors.Join(enc.Encode(d.digestHead), enc.Encode(d.Clients), enc.Encode(d.Routes), enc.Encode(d.Lost), z.Close(), f.Close())
+	err = errors.Join(enc.Encode(d.digestHead), enc.Encode(d.Clients), enc.Encode(d.Routes), enc.Encode(d.Lost), enc.Encode(d.Items), z.Close(), f.Close())
 	if err == nil {
 		err = os.Rename(tmp, s.path(d.Start))
 	}

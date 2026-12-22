@@ -232,16 +232,19 @@ type Window struct {
 	Routes   map[string]*RouteEvidence
 	Hits     []Hit
 	Names    map[string]Names // by path
+	Items    map[string]*Use  // by address in lower case, and policy.Missing
 	Bait     map[string]int   // visitors caught, by path
 	Caught   Caught
 
-	visited map[string]bool // addresses, in lower case, that real visitors asked for
-	lost    map[string]*asked
-	fooled  map[string]*Support // those who used the app in earnest, opened this bait and did nothing else wrong
-	people  map[uint64]*Person
-	addrOK  map[uint64]int // good requests by address
-	counts  map[string]map[int]int
-	misses  map[string][]Miss
+	loose      policy.Collapser
+	visited    map[string]bool // addresses, in lower case, that real visitors asked for
+	lost       map[string]*asked
+	fooled     map[string]*Support // those who used the app in earnest, opened this bait and did nothing else wrong
+	people     map[uint64]*Person
+	addrOK     map[uint64]int // good requests by address
+	regularsAt map[uint64]int
+	counts     map[string]map[int]int
+	misses     map[string][]Miss
 }
 
 func id(key string) uint64 {
@@ -264,7 +267,7 @@ func (w *Window) Person(key string) *Person { return w.people[id(key)] }
 
 // Window reads the evidence as of now.
 func (s *Store) Window(now time.Time) (*Window, error) {
-	w := &Window{Routes: map[string]*RouteEvidence{}, Names: map[string]Names{}, Bait: map[string]int{}, visited: map[string]bool{}, lost: map[string]*asked{}, fooled: map[string]*Support{}, people: map[uint64]*Person{}, addrOK: map[uint64]int{}, counts: map[string]map[int]int{}, misses: map[string][]Miss{}}
+	w := &Window{Items: map[string]*Use{}, regularsAt: map[uint64]int{}, Routes: map[string]*RouteEvidence{}, Names: map[string]Names{}, Bait: map[string]int{}, visited: map[string]bool{}, lost: map[string]*asked{}, fooled: map[string]*Support{}, people: map[uint64]*Person{}, addrOK: map[uint64]int{}, counts: map[string]map[int]int{}, misses: map[string][]Miss{}}
 	all := slices.SortedFunc(slices.Values(s.periods()), time.Time.Compare)
 	all = slices.DeleteFunc(all, func(at time.Time) bool { return now.Sub(at) > keep || at.After(now) })
 
@@ -341,6 +344,9 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 		// Someone new at an address that opened bait may well be the same person.
 		if badAddr[p.Addr] && !p.Est && !p.Trusted {
 			p.Bad = true
+		}
+		if p.Est && p.Clean() {
+			w.regularsAt[p.Addr]++
 		}
 		// Counted as evidence is, so invented visitors can't raise the bar.
 		if active[k] && !p.Bad && perNet[p.Net] < perNetwork {
@@ -420,6 +426,11 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 	s.collapse = w.Collapse
 
 	canon := policy.NewCollapser(w.Collapse)
+	var lower []string
+	for _, at := range w.Collapse {
+		lower = append(lower, strings.ToLower(at))
+	}
+	w.loose = policy.NewCollapser(lower)
 	err = s.each(all, func(d *digest) {
 		w.count(d, canon, now)
 		if n := len(w.Hits); n > 2*maxHits { // the oldest matter least
@@ -442,7 +453,7 @@ func (s *Store) each(all []time.Time, fn func(*digest)) error {
 	for _, at := range all {
 		d := newDigest(at)
 		d.Askers, d.Signs = 0, 0 // unless the file says so
-		if s.read(at, 4, &d.digestHead, &d.Clients, &d.Routes, &d.Lost) == nil {
+		if s.read(at, 5, &d.digestHead, &d.Clients, &d.Routes, &d.Lost, &d.Items) == nil {
 			fn(d)
 		}
 	}
@@ -487,6 +498,7 @@ func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
 		}
 	}
 	teaches := !d.Start.Add(Period).After(now.Add(-settle))
+	w.use(d, people, w.loose, teaches)
 	for _, name := range slices.Sorted(maps.Keys(d.Routes)) {
 		r := d.Routes[name]
 		method, shape, _ := strings.Cut(name, " ")

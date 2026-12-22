@@ -184,6 +184,7 @@ func (t *Tuner) decide(w *learn.Window, m *mapper.Result, brk breaker.File, now 
 	t.learn(w, now)
 	t.declared(m, now)
 	t.prune()
+	t.limitItems(w, now)
 	todo := work{big: t.mend(w, now), patterns: t.consider(w, now)}
 	todo.next = t.tryNext(w, now)
 	todo.ready = t.promote(w, now, now.Before(brk.Release))
@@ -225,6 +226,10 @@ func (t *Tuner) trips(f breaker.File, now time.Time) {
 		}
 		if trip.At.After(last) {
 			last = trip.At
+		}
+		if page, ok := strings.CutPrefix(trip.Rule, breaker.Items); ok {
+			t.relearn(page, trip.Rev, now)
+			continue
 		}
 		l := t.st.Rules[trip.Rule]
 		if l == nil || l.Rule.Rev != trip.Rev || l.Rule.Mode != policy.Block {
