@@ -34,7 +34,7 @@ This happens for every field on every page. Quiet pages take longer.
 Three more things are at work:
 
 - **Bait, from the first minute.** Your visitors have no reason to open `/.env`, but attackers try it all the time. Whoever does is blocked for 10 minutes, and for longer if they carry on.
-- **A second opinion.** If something is unusual but might be fine, openwaf also asks a well-known set of attack rules (from OWASP). It only refuses if both agree. This works from about day 3, and in comments too.
+- **A second opinion.** If something is unusual but might be fine, openwaf also asks a well-known set of attack rules (from OWASP). It only refuses if both agree. This works from about day 3, in comments too.
 - **Repairs.** If a rule suddenly refuses several of your regular visitors for something harmless, openwaf eases that rule within minutes.
 
 ## Set it up
@@ -133,7 +133,7 @@ Usually there is nothing to do. `ow status` shows how far it is: in the first da
 
 | When | Do this |
 |---|---|
-| `ow status` says "Waiting for you" | openwaf isn't sure whether something is normal. Decide with `ow policy accept <id>` or `ow policy dismiss <id>`. |
+| `ow status` says "Waiting for you" | openwaf isn't sure whether something is normal, or keeps refusing a regular visitor. Decide with `ow policy accept <id>` or `ow policy dismiss <id>`. |
 | A visitor says they were refused | Ask for the reference on their screen. `ow explain <reference>` shows why. If they were blocked, `ow client unblock <id>` lets them back in. |
 | You release a new version of your app | `ow map --release` |
 | `ow status` shows refused regulars | They may have been refused by mistake. `ow policy log` shows which rules changed and why. openwaf repairs most of this itself. |

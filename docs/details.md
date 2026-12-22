@@ -38,11 +38,11 @@ For every input of every page the tuner works out what real visitors send: whole
 
 **Expect about four days** from the first visitors to the first blocking rules, on pages with a thousand or more requests a day. Quieter pages take longer and may stop at `score`. To speed that up, let your own tests show what is normal: list their address or a secret header under `trusted_sources`. Trusted sources aren't blocked by learned rules, so keep the list short.
 
-**It is easy on new but harmless things and strict on risky ones.** In text, rules never object to letters, accents or ordinary punctuation. An apostrophe never gets anyone refused, and neither do other signs the way people write them: `Smith & Sons`, `"red shoes"`, `50% off`, `$80`. What they refuse is what attacks are made of, such as angle brackets and semicolons, in places where your visitors don't use them. Fields for numbers, dates and IDs are held to exactly that. Parameters it doesn't know, such as those added by adverts, never get anyone refused.
+**It is easy on new but harmless things and strict on risky ones.** In text, rules never object to letters, accents or ordinary punctuation. By themselves, an apostrophe and other signs the way people write them never get anyone refused: `O'Brien`, `Smith & Sons`, `"red shoes"`, `50% off`, `$80`. What they refuse is what attacks are made of, such as angle brackets and semicolons, in places where your visitors don't use them. Fields for numbers, dates and IDs are held to exactly that. Parameters it doesn't know, such as those added by adverts, never get anyone refused.
 
 **It repairs itself.** If a rule suddenly refuses several regular visitors for something harmless, it lets such requests pass within minutes, and is adjusted once your app has shown that it accepts them. What could be an attack is still refused meanwhile. Risky changes to a rule that already blocks need regular visitors from 100 different networks. With fewer, they wait for you in `openwaf status`. A single regular who keeps sending something that can do no harm at all, such as `12a` as a house number, is accepted after half a day.
 
-**In watch mode** (`mode: watch`) all of this goes on in the same way, only nobody is refused. openwaf makes the same decisions, learns the same and writes the same log, so `openwaf status` shows exactly what protecting would have done. The bait cookie is still set, and uploads that stall are still cut off.
+**In watch mode** (`mode: watch`) all of this goes on in the same way, only nobody is refused. openwaf makes the same decisions, learns the same and writes the same log, so `openwaf status` shows what protecting would have refused. The number of requests runs a bit high: someone who would have been stopped goes on browsing, and each further page counts. When you switch to `protect`, everyone starts with a clean slate. The bait cookie is set in watch mode too, and uploads that stall are still cut off.
 
 **After you release a new version** of your app, run `openwaf map --release`. New parameters then don't count against anyone for two days.
 
@@ -64,7 +64,11 @@ Suspicion builds up per visitor and halves every 30 minutes.
 - **Established visitors**, known for a day with 20 or more successful requests, keep working even when someone else at their address is blocked. They also get one mistake with bait before a block.
 - **Other websites can't trip bait for your visitors** by embedding a link or image. On sites without HTTPS browsers say less about where a request came from, so a determined site could still manage it there.
 
-**The second opinion.** The OWASP attack rules know most known attacks, but on their own they misjudge honest visitors now and then. So openwaf asks them only about values that are unusual for their field: values that don't fit the learned rule, or that hold signs nobody uses there. If both agree, the request is refused. That also works for rules that aren't blocking yet, from `score` on, and in free text. If it refuses two regular visitors in different networks, or several newcomers, openwaf does without it for that field for a month.
+**The second opinion.** The OWASP attack rules know most known attacks, but on their own they misjudge honest visitors now and then. So openwaf asks them only about values that are unusual for their field: values that don't fit the learned rule, or that hold signs nobody uses there. If both agree, the request is refused. That also works for rules that aren't blocking yet, from `score` on, and in free text.
+
+- **Only rules that proved reliable count.** Four attack rules take "; find" or "time (as" in an ordinary sentence for a command, and are left out. Three others only count if another rule agrees.
+- **It mends itself.** If it refuses regular visitors in three networks, or a crowd of newcomers, openwaf does without it for that field for a month. If it is only one or two regulars, `openwaf status` asks you. Accepting switches it off for that field for good.
+- **Where people paste code** all the time, such as in a developers' forum, openwaf doesn't ask, since everything looks like an attack there.
 
 The attack rules also run on every other request. By default their matches are just recorded. With `backstop: { mode: score }` they raise suspicion too, up to stage 3. They never refuse anything on their own. `off` saves the processor time, and does away with second opinions.
 
@@ -142,7 +146,9 @@ These vary by a millisecond or two between runs. Flat out, it handled about 12,0
 
 - One proxy protects one app, on one machine. For a site with 100,000 visitors a day, give the tuner about 1 GB of memory.
 - GraphQL, XML and WebSocket messages pass through with only basic checks. gRPC works only if your app serves it over TLS.
-- An attacker who is there from the very first day, with visitors in several networks, can keep a field from being locked down, because their values then look normal. Rules already in force aren't affected.
+- An attacker who is there from the very first day, with visitors in several networks, can keep a field from being locked down, because their values then look normal. What a rule in force accepts isn't affected, but what counts as unusual for a second opinion can be: it follows what about 3% of a field's visitors do.
+- Attackers with regular visitors in three networks can have the second opinion switched off for a field, for a month at a time. In free text little else stops them there.
+- A second opinion covers about 4 KB of unusual text per request. Of anything longer openwaf looks at random parts, so an attack hidden in a lot of odd text gets through now and then. Doing so raises suspicion.
 - At most 256 MB of request bodies are held for checking at once, 16 MB for any one address. Beyond that, forms with rules get a "try again" answer, and other bodies pass unchecked.
 - Someone who knows how openwaf works can fake the browser header that marks a request as coming from another site, and so open bait paths unnoticed.
 - Attacks that look like normal use, such as trying stolen passwords or paging through other people's records, are not recognised yet. That is step 4.
