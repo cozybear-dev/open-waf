@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"openwaf/internal/config"
 	"openwaf/internal/policy"
@@ -70,7 +72,7 @@ func TestTrapsInPages(t *testing.T) {
 	if len(traps) != 2 || traps[0] == traps[1] || !strings.Contains(w.Header().Get("Cache-Control"), "private") {
 		t.Fatalf("%v %v %s", traps, w.Header(), w.Body)
 	}
-	rest := regexp.MustCompile(`<!-- moved: \S+ -->|<a href="\S+" rel="nofollow" hidden aria-hidden="true" tabindex="-1">Archive</a>`).ReplaceAllString(w.Body.String(), "")
+	rest := regexp.MustCompile(`<!-- moved: \S+ -->|<template><a href="\S+" rel="nofollow">Archive</a></template>`).ReplaceAllString(w.Body.String(), "")
 	if rest != wholePage {
 		t.Errorf("something else changed: %q", rest)
 	}
@@ -157,7 +159,7 @@ func TestNobodyElseIsCaughtByATrap(t *testing.T) {
 func TestRobotsAreToldToStayOut(t *testing.T) {
 	t.Parallel()
 	p, _ := setup(t, site, quiet)
-	want := "User-agent: *\nDisallow: /cart\n\nUser-agent: *\nDisallow: " + p.traps.Folder() + "/\n"
+	want := "User-agent: *\nDisallow: " + p.traps.Folder() + "/\nDisallow: /cart\n"
 	for _, h := range [][]string{{"Accept-Encoding", "gzip"}, append([]string{"Accept-Encoding", "gzip, br"}, browser...)} {
 		w := do(p, "GET", "/robots.txt", attacker, "", h...)
 		if n := w.Header().Get("Content-Length"); w.Body.String() != want || (n != "" && n != strconv.Itoa(len(want))) {
@@ -350,5 +352,204 @@ func TestOwnBait(t *testing.T) {
 	do(p, "GET", "/payroll/export.csv", visitor, "")
 	if s := stageOf(p, visitor); s != 0 {
 		t.Errorf("stage %d after bait that was switched off", s)
+	}
+}
+
+// An app may send something after the compressed page, or break off. Browsers
+// show what they got.
+func TestUntidyCompression(t *testing.T) {
+	t.Parallel()
+	var z bytes.Buffer
+	gz := gzip.NewWriter(&z)
+	io.WriteString(gz, wholePage)
+	gz.Close()
+	for name, raw := range map[string][]byte{
+		"more after it": append(bytes.Clone(z.Bytes()), "\n\n"...),
+		"cut short":     z.Bytes()[:z.Len()-6],
+		"not gzip":      []byte(wholePage),
+	} {
+		p, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Write(raw)
+		}, quiet)
+		srv := httptest.NewServer(p)
+		defer srv.Close()
+		r, _ := http.NewRequest("GET", srv.URL, nil)
+		r.Header.Set("Accept", "text/html")
+		r.Header.Set("Accept-Encoding", "gzip")
+		res, err := http.DefaultTransport.RoundTrip(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if name != "not gzip" {
+			u, err := gzip.NewReader(bytes.NewReader(b))
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				continue
+			}
+			b, _ = io.ReadAll(u)
+		}
+		if got := string(b); !strings.HasSuffix(got, "</body></html>\n") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// Whoever once was at an address can't have it blocked for ever.
+func TestOldSecretDoesNotBlockWhoeverIsThereNow(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, site, quiet)
+	secret := func(addr string) string {
+		return regexp.MustCompile(`ADMIN_PASSWORD=(\S+)`).FindStringSubmatch(do(p, "GET", "/.env", addr, "").Body.String())[1]
+	}
+	use := func(addr, s string) {
+		do(p, "POST", "/login", addr, "user=admin&password="+s, "Content-Type", "application/x-www-form-urlencoded")
+	}
+	old := secret(visitor)
+	c.advance(25 * time.Hour)
+	use("198.51.100.1", old)
+	if s := stageOf(p, visitor); s != 0 {
+		t.Errorf("a day later: stage %d", s)
+	}
+	if s := stageOf(p, "198.51.100.1"); s != 5 {
+		t.Errorf("who used it: stage %d", s)
+	}
+	fresh := secret(visitor)
+	for n := range 9 {
+		use(fmt.Sprintf("198.51.100.%d", 10+n), fresh)
+	}
+	c.advance(61 * time.Minute)
+	if s := stageOf(p, visitor); s >= 4 {
+		t.Errorf("each use makes it longer: stage %d", s)
+	}
+}
+
+func TestSecretSentByAnotherWebsite(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, site, quiet)
+	jar := regular(p, c, visitor)
+	secret := regexp.MustCompile(`ADMIN_PASSWORD=(\S+)`).FindStringSubmatch(do(p, "GET", "/.env", attacker, "").Body.String())[1]
+	form := []string{"Content-Type", "application/x-www-form-urlencoded", "Cookie", jar}
+	basic := []string{"Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte("ops:"+secret)), "Cookie", jar}
+	for name, send := range map[string]func(){
+		"a form elsewhere": func() {
+			do(p, "POST", "/login", visitor, "password="+secret, append(form, "Origin", "http://evil.test")...)
+		},
+		"a sandboxed form": func() { do(p, "POST", "/login", visitor, "password="+secret, append(form, "Origin", "null")...) },
+		"a link with a login": func() {
+			do(p, "GET", "/", visitor, "", append(basic, "Accept", "text/html", "Accept-Language", "en")...)
+		},
+		"the same from mail": func() {
+			do(p, "GET", "/", visitor, "", append(basic, "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Site", "none")...)
+		},
+	} {
+		if send(); do(p, "GET", "/", visitor, "", "Cookie", jar).Code != 200 {
+			t.Errorf("%s blocks a regular", name)
+		}
+	}
+	do(p, "POST", "/login", visitor, "wachtwoord="+secret, append(form, "Origin", "http://example.com")...)
+	if code := do(p, "GET", "/", visitor, "", "Cookie", jar).Code; code != 403 {
+		t.Errorf("using it on the site itself: %d", code)
+	}
+}
+
+// Someone may post a link to bait where visitors click on it.
+func TestOneClickIsForgiven(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, site, quiet)
+	click := []string{"Accept", "text/html", "Accept-Language", "en", "Referer", "http://example.com/forum"}
+	for _, at := range []string{"/.env", p.traps.Folder() + "/"} {
+		addr := map[string]string{"/.env": visitor}[at]
+		if addr == "" {
+			addr = "198.51.100.44"
+		}
+		for range 2 {
+			do(p, "GET", at, addr, "", click...)
+		}
+		if s := stageOf(p, addr); s != 1 {
+			t.Errorf("%s: stage %d after a click", at, s)
+		}
+		do(p, "GET", "/backup.sql", addr, "", click...)
+		if s := stageOf(p, addr); s != 4 {
+			t.Errorf("%s: stage %d after the second piece of bait", at, s)
+		}
+	}
+}
+
+func TestTrapsThatAreOffCatchNobody(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, site, quiet, func(c *config.Config) { c.Honeytokens.Paths = []string{"/wp-login.php", "/old-prices/"} })
+	addr := p.ids.Identify(withCookie(visitor, ""), p.now()).Addr
+	pol := *p.policy.Current()
+	pol.Version, pol.NoTraps = 2, []string{"comment", "link", "robots", "/wp-login.php", "/Old-Prices"}
+	at := []string{p.traps.Link("comment", addr, p.now()), p.traps.Link("link", addr, p.now()), p.traps.Folder() + "/", "/wp-login.php", "/old-prices/"}
+	put(t, p, &pol)
+	p.Probe(t.Context())
+	for _, x := range at {
+		if do(p, "GET", x, visitor, ""); stageOf(p, visitor) != 0 {
+			t.Fatalf("%s: stage %d", x, stageOf(p, visitor))
+		}
+	}
+}
+
+func TestFolderOnAppsWithoutNotFound(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]http.HandlerFunc{
+		"redirects": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/login", http.StatusFound) },
+		"refuses":   func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) },
+	} {
+		p, _ := setup(t, answer, quiet)
+		if do(p, "GET", p.traps.Folder()+"/", attacker, ""); stageOf(p, attacker) != 4 {
+			t.Errorf("%s: stage %d", name, stageOf(p, attacker))
+		}
+	}
+}
+
+func TestTrustedSourcesMayTakeBait(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, site, quiet, func(c *config.Config) { c.TrustedSources = []string{visitor} })
+	if w := do(p, "GET", "/.env", visitor, ""); w.Code != 404 {
+		t.Errorf("a security scan gets a made-up file: %d", w.Code)
+	}
+	if s := stageOf(p, visitor); s != 0 {
+		t.Errorf("stage %d", s)
+	}
+}
+
+func TestWhoGetsTraps(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, site, quiet)
+	for name, c := range map[string]struct {
+		hdr  []string
+		want bool
+	}{
+		"browser":          {[]string{"Accept", "text/html", "User-Agent", "Mozilla/5.0 (X11) Chrome/143"}, true},
+		"curl":             {[]string{"Accept", "*/*", "User-Agent", "curl/8.5"}, true},
+		"script":           {[]string{"User-Agent", "python-requests/2.32"}, true},
+		"agent":            {[]string{"Accept", "*/*", "User-Agent", "Mozilla/5.0 (compatible; SomeAgent/1.0)"}, true},
+		"script in a page": {[]string{"Accept", "*/*", "User-Agent", "Mozilla/5.0 (X11) Chrome/143"}, false},
+		"DuckDuckGo":       {[]string{"Accept", "text/html", "User-Agent", "DuckDuckBot/1.1"}, false},
+	} {
+		if got := reTrap.MatchString(do(p, "GET", "/", visitor, "", c.hdr...).Body.String()); got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+	p, _ = setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header()["Cache-Control"] = []string{"max-age=0", "no-transform"}
+		io.WriteString(w, wholePage)
+	}, quiet)
+	if got := do(p, "GET", "/", visitor, "", browser...).Body.String(); got != wholePage {
+		t.Error("changed a page that must stay as it is")
 	}
 }

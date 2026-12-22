@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -147,19 +149,28 @@ var takesOver = [][]byte{
 // body, while the page passes through. Anything that isn't a whole page is left
 // alone.
 func Plant(page io.Reader, comment, block string) io.Reader {
-	z := html.NewTokenizer(page)
-	z.SetMaxBuf(maxToken)
-	return &planter{page: page, z: z, comment: comment, block: block}
+	p := &planter{page: page, comment: comment, block: block}
+	p.look(nil)
+	return p
 }
 
 type planter struct {
 	page           io.Reader
 	z              *html.Tokenizer
+	held           *held // what has been read of the page and the tokenizer has yet to take
 	out            []byte
 	comment, block string // what is still to be planted
 	begun, plain   bool   // past the doctype; nothing more to do
 	raw            bool   // in a script or the like, which only ends at its own end tag
 	err            error
+}
+
+// look goes on with a piece of the page that has been read already, and then the
+// rest.
+func (p *planter) look(b []byte) {
+	p.held = &held{b}
+	p.z = html.NewTokenizer(io.MultiReader(p.held, p.page))
+	p.z.SetMaxBuf(maxToken)
 }
 
 // Read returns all there is, up to where it would have to wait for more. So a
@@ -184,16 +195,61 @@ func (p *planter) Read(b []byte) (int, error) {
 // told without waiting for it.
 func (p *planter) more() bool {
 	b := p.z.Buffered()
+	if len(b) == 0 {
+		b = p.held.b
+	}
 	if len(b) == 0 || p.raw {
 		return false
 	}
-	if b[0] == '<' {
-		return bytes.IndexByte(b, '>') > 0
-	}
-	return bytes.IndexByte(b, '<') > 0
+	return b[0] != '<' || bytes.IndexByte(b, '>') > 0
 }
 
+type held struct{ b []byte }
+
+func (h *held) Read(b []byte) (int, error) {
+	if len(h.b) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b, h.b)
+	h.b = h.b[n:]
+	return n, nil
+}
+
+// text passes on text that has no end yet. The tokenizer would wait for the next
+// tag, and someone may be watching a log grow.
+func (p *planter) text() bool {
+	if p.raw || bytes.IndexByte(p.z.Buffered(), '<') >= 0 || bytes.IndexByte(p.held.b, '<') >= 0 {
+		return false
+	}
+	b := slices.Concat(p.z.Buffered(), p.held.b)
+	if len(b) == 0 {
+		b = make([]byte, 32<<10)
+		n, err := p.page.Read(b)
+		b = b[:n]
+		if err != nil {
+			p.err = err
+			if n > 0 { // the last piece may have the end of the page in it
+				p.page, p.err = ended{err}, nil
+			}
+		}
+	}
+	at := bytes.IndexByte(b, '<')
+	if at < 0 {
+		at = len(b)
+	}
+	p.look(b[at:])
+	p.pass(html.TextToken, b[:at:at])
+	return true
+}
+
+type ended struct{ err error }
+
+func (e ended) Read([]byte) (int, error) { return 0, e.err }
+
 func (p *planter) next() {
+	if p.text() {
+		return
+	}
 	kind := p.z.Next()
 	raw := bytes.Clone(p.z.Raw()) // reading the name of a tag changes it
 	if kind == html.ErrorToken {
@@ -201,7 +257,7 @@ func (p *planter) next() {
 			p.out, p.err = append(p.out, raw...), err
 			return
 		}
-		p.out, p.plain = append(append(p.out, raw...), p.z.Buffered()...), true
+		p.out, p.plain = slices.Concat(p.out, raw, p.z.Buffered(), p.held.b), true
 		return
 	}
 	p.raw = false
@@ -212,15 +268,24 @@ func (p *planter) next() {
 			p.raw = true
 		}
 	}
+	p.pass(kind, raw)
+}
+
+var reEndBody = regexp.MustCompile(`(?i)^</body[\s/>]`)
+
+var bom = []byte("\xef\xbb\xbf")
+
+// pass hands on a piece of the page, with what has to be planted there.
+func (p *planter) pass(kind html.TokenType, raw []byte) {
 	switch {
 	case !p.begun && kind == html.DoctypeToken:
 		p.begun = true
 		raw = append(raw, p.comment...)
-	case !p.begun && len(bytes.TrimSpace(raw)) > 0:
+	case !p.begun && len(bytes.TrimSpace(bytes.TrimPrefix(raw, bom))) > 0:
 		p.block = "" // a part of a page, or something else altogether
 		p.begun = true
 	case p.block != "" && kind == html.EndTagToken:
-		if name, _ := p.z.TagName(); string(name) == "body" {
+		if reEndBody.Match(raw) {
 			raw = append([]byte(p.block), raw...)
 			p.block = ""
 		}
@@ -233,4 +298,36 @@ func (p *planter) next() {
 		}
 	}
 	p.out = append(p.out, raw...)
+}
+
+// KeepOut adds a folder to every group of rules in a robots.txt, since a robot
+// only follows the group that fits it best. It adds a group for all others if
+// there is none.
+func KeepOut(robots, folder string) string {
+	var out strings.Builder
+	rule, naming, everyone := "Disallow: "+folder+"/\n", false, false
+	for line := range strings.Lines(robots) {
+		if !strings.HasSuffix(line, "\n") {
+			line += "\n"
+		}
+		name, value, _ := strings.Cut(line, ":")
+		name = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(name, string(bom))))
+		plain := strings.TrimSpace(line) == "" || strings.HasPrefix(name, "#")
+		if naming && !plain && name != "user-agent" {
+			out.WriteString(rule)
+			naming = false
+		}
+		if name == "user-agent" {
+			value, _, _ = strings.Cut(value, "#")
+			naming, everyone = true, everyone || strings.TrimSpace(value) == "*"
+		}
+		out.WriteString(line)
+	}
+	if naming {
+		out.WriteString(rule)
+	}
+	if !everyone {
+		out.WriteString("\nUser-agent: *\n" + rule)
+	}
+	return out.String()
 }

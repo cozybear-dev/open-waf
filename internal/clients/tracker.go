@@ -38,12 +38,17 @@ var thresholds = [6]float64{0, 5, 15, 30, 60, 120}
 // afterBlock is the suspicion a client comes back with: stage 2.
 const afterBlock = 20
 
+// afterMistake is stage 1: worth watching, but nothing changes for them.
+const afterMistake = 10
+
 // Evidence is one reason to suspect a client.
 type Evidence struct {
 	Kind   string
 	Points float64
 	Stage  int // go straight to this stage
 	Cap    int // these points can't take a client past this stage
+
+	Mistake bool // the first time may be one, even for a newcomer
 }
 
 type Decision struct {
@@ -160,11 +165,11 @@ func (s *state) charge(ev Evidence, now time.Time) (forgiven bool) {
 	}
 	if ev.Stage >= 4 {
 		// Anyone can be tricked into opening one bad link.
-		if ev.Stage == 4 && s.established(now) &&
+		if ev.Stage == 4 && (ev.Mistake || s.established(now)) &&
 			(s.Mistake == "" || s.Mistake == ev.Kind || now.Sub(s.MistakeAt) > memory) {
 			s.Mistake, s.MistakeAt = ev.Kind, now
-			if s.score(now) < afterBlock {
-				s.Score, s.At = afterBlock, now
+			if s.score(now) < afterMistake {
+				s.Score, s.At = afterMistake, now
 			}
 			return true
 		}

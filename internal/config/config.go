@@ -120,7 +120,10 @@ func (c *Config) Validate() error {
 	if c.Mode != "protect" && c.Mode != "watch" {
 		return fmt.Errorf("mode: %q must be protect or watch", c.Mode)
 	}
-	for _, at := range c.Honeytokens.Paths {
+	for i, at := range c.Honeytokens.Paths {
+		if at != "" {
+			c.Honeytokens.Paths[i] = path.Clean(at)
+		}
 		if !reBait.MatchString(at) || path.Clean(at) == "/" {
 			return fmt.Errorf("honeytokens.paths: %q must be a path that your app doesn't have, such as /old-admin", at)
 		}

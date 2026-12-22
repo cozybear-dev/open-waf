@@ -167,3 +167,49 @@ func TestAnErrorIsPassedOn(t *testing.T) {
 		t.Errorf("%v %q", err, b)
 	}
 }
+
+func TestKeepOut(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                               "\nUser-agent: *\nDisallow: /x/\n",
+		"User-agent: *\nDisallow: /cart": "User-agent: *\nDisallow: /x/\nDisallow: /cart\n",
+		"# hi\nUser-agent: a\nUser-agent: b # both\n\nAllow: /\n\nUser-agent: *\nDisallow:\nSitemap: /s": "# hi\nUser-agent: a\nUser-agent: b # both\n\nDisallow: /x/\nAllow: /\n\nUser-agent: *\nDisallow: /x/\nDisallow:\nSitemap: /s\n",
+		"user-agent:a\r\ndisallow: /b\r\n": "user-agent:a\r\nDisallow: /x/\ndisallow: /b\r\n\nUser-agent: *\nDisallow: /x/\n",
+		"User-agent: *":                    "User-agent: *\nDisallow: /x/\n",
+	} {
+		if got := KeepOut(in, "/x"); got != want {
+			t.Errorf("%q\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+// pieces hands out what it is given one by one, and says when it has to wait.
+type pieces struct {
+	left   []string
+	waited int
+}
+
+func (p *pieces) Read(b []byte) (int, error) {
+	if len(p.left) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b, p.left[0])
+	p.left = p.left[1:]
+	return n, nil
+}
+
+func TestTextIsNotHeldBack(t *testing.T) {
+	src := &pieces{left: []string{"<!doctype html><body><pre>", "one\n", "two, and more\n", "a & b\n", "three</pre>", "</bo", "dy>"}}
+	r, b := Plant(src, "<!--c-->", "<a>"), make([]byte, 4096)
+	got := ""
+	for i, want := range []string{"<!doctype html><!--c--><body><pre>", "one\n", "two, and more\n", "a & b\n", "three</pre>"} {
+		n, err := r.Read(b)
+		if string(b[:n]) != want || err != nil {
+			t.Errorf("piece %d: %q %v", i, b[:n], err)
+		}
+		got += string(b[:n])
+	}
+	rest, _ := io.ReadAll(r)
+	if string(rest) != "<a></body>" {
+		t.Errorf("%q", rest)
+	}
+}

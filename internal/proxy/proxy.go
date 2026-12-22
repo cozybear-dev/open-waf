@@ -60,6 +60,7 @@ type Proxy struct {
 	logins   *limits.Logins
 	items    *limits.Items
 	crawlers crawlers
+	given    given
 	policy   *policy.Store
 	decoys   *decoy.Set
 	breaker  *breaker.Breaker
@@ -143,6 +144,7 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		ForceAttemptHTTP2:     true,
 	}
 	p.decoys = decoy.New(cfg.UpstreamURL(), transport)
+	p.decoys.Own = p.traps.Folder()
 	p.decoys.Probe(unprobed, p.baits()) // learn the list; the app is asked later
 	if off, _ := os.ReadFile(p.cookieOffPath()); !cfg.Honeytokens.Cookie || string(off) == p.policy.Current().DecoyCookie {
 		p.decoys.DisableCookie()
@@ -318,15 +320,15 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 		return &refusal{"block", http.StatusForbidden, d.Until}
 	}
 	c.hasDecoy = decoy.HasCookie(r, c.pol.DecoyCookie)
-	if c.id.Baited && p.decoys.CookieChanged(r, c.pol) {
+	if c.id.Baited && !c.trusted && p.decoys.CookieChanged(r, c.pol) {
 		c.ev.Reasons = append(c.ev.Reasons, "decoy-cookie")
 		p.tracker.Charge(c.id, clients.Evidence{Kind: "decoy-cookie", Stage: 5}, c.now)
 		d = p.tracker.Decide(c.id, c.now)
 		c.ev.After = d.Stage
 		return &refusal{"block", http.StatusForbidden, d.Until}
 	}
-	if c.bait = p.decoys.Path(r); c.bait == "" && !decoy.Foreign(r) {
-		c.trap = p.traps.Kind(r.URL.Path, c.now, c.id.Addr)
+	if !c.trusted {
+		p.taken(c, r)
 	}
 	if d.Stage >= 2 && !p.tracker.Allow(c.id, c.now) {
 		c.ev.Reasons = append(c.ev.Reasons, "too-fast")
@@ -589,14 +591,10 @@ func (p *Proxy) respond(res *http.Response) error {
 	action, status := "pass", res.StatusCode
 	if c.trap != "" {
 		action = "decoy"
-		p.caught(c, c.trap, res.Request.UserAgent())
+		p.caught(c, c.trap, res.Request)
 	} else if c.bait != "" && p.decoys.Confirms(c.bait, res) {
 		action = "decoy"
-		what := c.bait
-		if what == p.traps.Folder() {
-			what = "robots" // the only place that names it
-		}
-		p.caught(c, what, res.Request.UserAgent())
+		p.caught(c, p.baitName(c.bait), res.Request)
 		p.makeUp(c, res)
 	} else if res.StatusCode < 400 && c.id.Key != "" {
 		p.tracker.Success(c.id, c.now)
@@ -629,12 +627,13 @@ func (p *Proxy) respond(res *http.Response) error {
 // caught charges a client for opening bait. A search engine may have been led
 // there by a link on someone else's site, so a claim to be one is checked first,
 // after the answer is on its way.
-func (p *Proxy) caught(c *call, what, userAgent string) {
+func (p *Proxy) caught(c *call, what string, r *http.Request) {
 	kind := "decoy:" + what
 	c.ev.Reasons = append(c.ev.Reasons, kind)
 	id, now := c.id, c.now
-	charge := func() { p.tracker.Charge(id, clients.Evidence{Kind: kind, Stage: 4}, now) }
-	if domains := decoy.CrawlerDomains(userAgent); domains != nil {
+	ev := clients.Evidence{Kind: kind, Stage: 4, Mistake: decoy.Clicked(r) && c.trap == ""} // a trap is only for them
+	charge := func() { p.tracker.Charge(id, ev, now) }
+	if domains := decoy.CrawlerDomains(r.UserAgent()); domains != nil {
 		select {
 		case p.lookups <- struct{}{}:
 			p.pending.Add(1)
@@ -781,8 +780,10 @@ func (p *Proxy) Probe(ctx context.Context) error {
 // the folder that the traps in pages lead to.
 func (p *Proxy) baits() []string {
 	pol := p.policy.Current()
-	own := slices.DeleteFunc(slices.Clone(p.cfg.Honeytokens.Paths), func(at string) bool { return slices.Contains(pol.NoTraps, at) })
-	return append(slices.Concat(pol.Decoys, own), p.traps.Folder())
+	all := slices.DeleteFunc(slices.Concat(pol.Decoys, p.cfg.Honeytokens.Paths), func(at string) bool {
+		return slices.ContainsFunc(pol.NoTraps, func(off string) bool { return strings.EqualFold(off, at) })
+	})
+	return append(all, p.traps.Folder())
 }
 
 // Reload reads the policy file again. On any problem the current policy stays.
@@ -876,6 +877,9 @@ func (p *Proxy) probeLoop(ctx context.Context, again <-chan struct{}) {
 			wait = 15 * time.Second
 		} else if ctx.Err() == nil {
 			slog.Info("decoys ready", "active", p.decoys.Active())
+			if at := p.decoys.Unsure(p.cfg.Honeytokens.Paths); len(at) > 0 {
+				slog.Warn("your app gives the same page for every address, so make sure that it has nothing at these in honeytokens.paths", "paths", at)
+			}
 		}
 		select {
 		case <-ctx.Done():

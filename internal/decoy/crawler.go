@@ -52,3 +52,14 @@ func VerifyCrawler(ctx context.Context, dns Resolver, ip string, domains []strin
 	}
 	return false
 }
+
+// Robots that look at pages for an honest reason and say who they are. That
+// isn't checked, so all it gets them is a page without a hidden link.
+var honest = []string{"adsbot", "ahrefsbot", "amazonbot", "archive.org_bot", "ccbot", "claudebot", "duckduckbot", "embedly", "facebookexternalhit", "facebot", "gptbot", "ia_archiver", "linkedinbot", "mastodon", "mj12bot", "naver", "oai-searchbot", "petalbot", "pingdom", "pinterest", "qwant", "semrushbot", "seznambot", "slackbot", "slurp", "telegrambot", "twitterbot", "uptimerobot", "whatsapp", "yeti"}
+
+// Honest reports whether a visitor says it is a robot of a kind that mostly
+// means no harm.
+func Honest(userAgent string) bool {
+	ua := strings.ToLower(userAgent)
+	return CrawlerDomains(ua) != nil || slices.ContainsFunc(honest, func(name string) bool { return strings.Contains(ua, name) })
+}

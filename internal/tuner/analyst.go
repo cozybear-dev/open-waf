@@ -651,7 +651,7 @@ func (t *Tuner) isBait(path string) bool {
 // separate reports whether bait isn't in the policy's list, but in pages or in
 // the settings. It can only be switched off by name.
 func (t *Tuner) separate(bait string) bool {
-	return slices.Contains(policy.Traps, bait) || slices.Contains(t.cfg.Honeytokens.Paths, bait)
+	return slices.Contains(policy.Traps, bait) || slices.ContainsFunc(t.cfg.Honeytokens.Paths, func(at string) bool { return strings.EqualFold(at, bait) })
 }
 
 // advise says what it thinks of the changes that are waiting for the operator.

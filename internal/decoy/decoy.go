@@ -31,6 +31,7 @@ const pageBytes = 64 << 10 // how much of a page is compared
 
 // Set is the bait paths, and what is known about how the app treats them.
 type Set struct {
+	Own       string // a bait path of our own making, which no app has
 	upstream  *url.URL
 	client    *http.Client
 	known     atomic.Pointer[knowledge]
@@ -132,7 +133,7 @@ func (s *Set) Confirms(at string, res *http.Response) bool {
 	// When unknown paths lead to a login, a real page looks the same as a
 	// missing one, so only trust paths no visitor could have a reason to open.
 	if res.StatusCode/100 != 2 {
-		return hidden(at) && describe(res, nil, at).same(*k.missing)
+		return (hidden(at) || at == s.Own) && describe(res, nil, at).same(*k.missing)
 	}
 	if res.Request == nil || res.Request.Method != http.MethodGet {
 		return false
@@ -231,6 +232,19 @@ func (s *Set) Ready(at string) bool {
 	return k.missing != nil && k.bait[normal(at)] && !k.real[normal(at)]
 }
 
+// Unsure returns which of these paths get the same page as one that can't exist.
+// An app that builds its pages in the browser does that for all of them, so one
+// that is in use can't be told apart.
+func (s *Set) Unsure(paths []string) (out []string) {
+	k := s.known.Load()
+	for _, p := range paths {
+		if k.missing != nil && k.missing.status/100 == 2 && k.same[normal(p)] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // Active counts the bait paths the app doesn't have.
 func (s *Set) Active() int { k := s.known.Load(); return len(k.bait) - len(k.real) }
 
@@ -269,6 +283,15 @@ func cookieValues(r *http.Request, name string) (out []string) {
 // website, without the visitor meaning to.
 func Foreign(r *http.Request) bool { return !deliberate(r) }
 
+// Clicked reports whether a request looks like a browser opening a page, which
+// may be because of a link that someone posted.
+func Clicked(r *http.Request) bool {
+	if mode := r.Header.Get("Sec-Fetch-Mode"); mode != "" {
+		return mode == "navigate"
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html") && r.Header.Get("Accept-Language") != ""
+}
+
 // deliberate is false for requests another website can make a visitor's
 // browser send, so nobody can get someone else blocked. Browsers say so in
 // Sec-Fetch headers, but only to HTTPS sites; elsewhere we go by what an image
@@ -283,6 +306,10 @@ func deliberate(r *http.Request) bool {
 			return false
 		}
 		if ref, err := url.Parse(h.Get("Referer")); err == nil && ref.Host != "" && !strings.EqualFold(ref.Host, r.Host) {
+			return false
+		}
+		// Without a port, since a load balancer may leave that out.
+		if from, err := url.Parse(h.Get("Origin")); h.Get("Origin") != "" && (err != nil || !strings.EqualFold(from.Hostname(), (&url.URL{Host: r.Host}).Hostname())) {
 			return false
 		}
 	}

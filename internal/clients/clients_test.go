@@ -173,8 +173,8 @@ func TestEstablishedGetOneMistake(t *testing.T) {
 	now := settle(tr, id)
 	for range 3 { // reloading the same bad link stays one mistake
 		tr.Charge(id, Evidence{Kind: "decoy:/.env", Stage: 4}, now)
-		if got := tr.Decide(id, now).Stage; got != 2 {
-			t.Fatalf("first decoy: stage %d, want 2", got)
+		if got := tr.Decide(id, now).Stage; got != 1 {
+			t.Fatalf("first decoy: stage %d, want 1", got)
 		}
 	}
 	tr.Charge(id, Evidence{Kind: "decoy:/.git/config", Stage: 4}, now)
