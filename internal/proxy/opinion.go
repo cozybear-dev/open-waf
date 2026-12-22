@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand/v2"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -29,13 +30,27 @@ const (
 // How far the attack rules can be trusted with text that people write was
 // measured in the test lab, on books and on made-up people. See docs/test-results.md.
 var (
-	// These take "; find" or "time (as" for commands. They misjudge 1 in 100
-	// passages of a book, and hardly any attack is found by them alone.
-	misleading = map[int]bool{932230: true, 932235: true, 932250: true, 932380: true}
+	// These take "; find", "time (as" or "Scan & Print" for commands. They misjudge
+	// 1 in 100 passages of a book, and hardly any attack is found by them alone.
+	// They count if what follows looks like a command, see reRuns.
+	misleading = map[int]bool{932230: true, 932235: true, 932250: true, 932260: true, 932340: true, 932370: true, 932380: true}
 	// These take phone numbers such as (76)/068-3810 for SQL now and then. They
 	// count if there is more against the value.
 	unsure = map[int]bool{932125: true, 941100: true, 942100: true}
 )
+
+var (
+	// A quote and then what code goes on with.
+	reBreaksOut = regexp.MustCompile(`(?i)['"]\s*\)*\s*(or\b|and\b|xor\b|union\b|having\b|order\b|group\b|limit\b|\|\||&&|;|--|#|=|<|>)`)
+	// A command with an address, a file or an option after it.
+	reRuns = regexp.MustCompile(`(^|[;&|\n(])\s*[a-z][a-z0-9.]*(\s+-\S+)*\s+(-|/|\S*[a-z0-9][./:][a-z0-9])`)
+)
+
+// without leaves out some rules. All of those are worth the same.
+func without(res backstop.Result, some map[int]bool) backstop.Result {
+	kept := slices.DeleteFunc(slices.Clone(res.Rules), func(rule int) bool { return some[rule] })
+	return backstop.Result{Rules: kept, Points: max(0, res.Points-critical*(len(res.Rules)-len(kept)))}
+}
 
 // secondOpinion asks the attack rules about values that are unusual for their
 // field. The attack rules alone misjudge honest text now and then, and unusual
@@ -53,7 +68,11 @@ func (p *Proxy) secondOpinion(c *call, r *http.Request, in *request.Parsed) *ref
 	if len(doubts) == 0 {
 		return nil
 	}
-	done, ok := p.turns.wait(r.Context(), c.id.Addr)
+	who := c.id.Addr
+	if c.ev.Est {
+		who = c.id.Key // a regular doesn't wait for whoever else is at their address
+	}
+	done, ok := p.turns.wait(r.Context(), who)
 	if !ok {
 		return &refusal{"busy", http.StatusServiceUnavailable, c.now.Add(2 * time.Second)}
 	}
@@ -87,8 +106,14 @@ func (p *Proxy) secondOpinion(c *call, r *http.Request, in *request.Parsed) *ref
 		all = all && whole
 	}
 	found := make([]backstop.Result, len(doubts))
-	for i, res := range p.backstop.Judge(pieces, func(rule int) bool { return misleading[rule] || c.pol.Excluded(rule, in.Route) }) {
+	for i, res := range p.backstop.Judge(pieces, func(rule int) bool { return c.pol.Excluded(rule, in.Route) }) {
 		f := &found[whose[i]]
+		if !reRuns.MatchString(pieces[i]) {
+			res = without(res, misleading)
+		}
+		if d := doubts[whose[i]]; !d.Hard && !d.Compares && !reBreaksOut.MatchString(pieces[i]) && !slices.ContainsFunc(res.Rules, func(rule int) bool { return !unsure[rule] }) {
+			res = backstop.Result{}
+		}
 		f.Points = max(f.Points, res.Points)
 		for _, rule := range res.Rules {
 			if !slices.Contains(f.Rules, rule) {
@@ -97,7 +122,7 @@ func (p *Proxy) secondOpinion(c *call, r *http.Request, in *request.Parsed) *ref
 		}
 	}
 	for i, d := range doubts {
-		if res := found[i]; res.Points >= critical && (d.Hard || d.Compares || slices.ContainsFunc(res.Rules, func(rule int) bool { return !unsure[rule] })) {
+		if res := found[i]; res.Points >= critical {
 			return p.recognised(c, r, d, res)
 		}
 	}
@@ -169,6 +194,9 @@ func excerpt(v string, signs features.Classes, room int) (pieces []string, whole
 			spans = append(spans, span{from, to})
 		})
 	}
+	if len(spans) == 0 { // better too much than nothing
+		spans = []span{{0, len(v)}}
+	}
 	for _, s := range spans {
 		for from := s.from; ; from += pieceSize - around { // overlapping, so that no attack is cut in two
 			pieces = append(pieces, v[from:min(from+pieceSize, s.to)])
@@ -176,9 +204,6 @@ func excerpt(v string, signs features.Classes, room int) (pieces []string, whole
 				break
 			}
 		}
-	}
-	if len(pieces) == 0 { // the signs are gone with the padding
-		return []string{v[:min(len(v), pieceSize)]}, true
 	}
 	rand.Shuffle(len(pieces), func(i, j int) { pieces[i], pieces[j] = pieces[j], pieces[i] })
 	for i, s := range pieces {

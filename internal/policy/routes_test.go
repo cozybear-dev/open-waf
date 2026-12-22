@@ -257,7 +257,7 @@ func TestDoubtsAboutAddresses(t *testing.T) {
 		{"/brand/acme", "", "", nil, ""},
 		{"/items/{text}/edit", "1", "1 or 1=1", nil, "GET /items/{int}/edit|path 0"},
 		{"/tags/{text}", "1", sql, nil, "GET /tags/{text}|path:1 0"},
-		{"//tags/{text}", "2", sql, []Place{{"/x", nil}, {"/tags/{text}", []Value{val("path", "1", sql)}}}, "GET /tags/{text}|path:1 2"},
+		{"//tags/{text}", "2", sql, []Place{{"/x", nil}, {"/tags/{text}", []Value{val("path", "1", sql)}}}, "GET /tags/{text}|path:1 2GET /tags/{text}|path 0"},
 	} {
 		_, ms := p.Check("GET", c.shape, []Value{val("path", c.name, c.value), val("query", "page", "1 union")}, nil, c.others...)
 		if blocks := strings.Contains(show(ms), "query:page type block"); blocks != strings.Contains(c.shape, "/edit") {
@@ -269,6 +269,35 @@ func TestDoubtsAboutAddresses(t *testing.T) {
 		}
 		if got != c.want {
 			t.Errorf("%s %s: %q, want %q", c.shape, c.value, got, c.want)
+		}
+	}
+}
+
+// A field without a rule: only what people don't use there is asked about.
+func TestDoubtsAboutFieldsWithoutARule(t *testing.T) {
+	routes := func(mode Mode) *Policy {
+		p := &Policy{Version: 1, Routes: map[string]*Route{"GET /search": {Params: &Rule{Mode: mode, Rev: 1}, Known: []string{"query:q", "query:f"},
+			Open: map[string]Groups{"query:q": Plain, "query:f": Plain | Groups(features.Quote|features.Brace|features.Colon)}}}}
+		if err := p.prepare(); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, c := range []struct {
+		field, value string
+		mode         Mode
+		want         bool
+	}{
+		{"q", "", Score, false}, {"q", "red shoes", Score, false}, {"q", "apple')) UNION", Score, true}, {"q", "apple')) UNION", Shadow, false},
+		{"f", `{"a":"b"}`, Score, false}, {"f", `{"a":"<b>"}`, Score, true}, {"new", "<b>", Score, false},
+	} {
+		p := routes(c.mode)
+		got := p.Doubts("GET", "/search", []Value{val("query", c.field, c.value)})
+		if (len(got) == 1) != c.want || (c.want && (got[0].Rule != "GET /search|query:"+c.field || got[0].Rev != 0 || got[0].Hard)) {
+			t.Errorf("%s=%s: %+v", c.field, c.value, got)
+		}
+		if _, ms := p.Check("GET", "/search", []Value{val("query", c.field, c.value)}, nil); len(ms) > 0 && c.field != "new" {
+			t.Errorf("%s=%s is held against someone: %s", c.field, c.value, show(ms))
 		}
 	}
 }

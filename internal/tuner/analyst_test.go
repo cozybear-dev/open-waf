@@ -456,3 +456,66 @@ func TestNegativeNumbers(t *testing.T) {
 		}
 	}
 }
+
+// Some fields never get a rule: one that is always empty, because the page
+// searches by itself, and one that hardly anyone uses.
+func TestFieldsWithoutARule(t *testing.T) {
+	s := newAnalyzed(t)
+	at := func(field string) (policy.Groups, bool) {
+		r := s.pol.Current().Routes["GET /find"]
+		if r == nil {
+			return 0, false
+		}
+		seen, ok := r.Open[field]
+		return seen, ok
+	}
+	for range 5 * 4 {
+		for n := range 100 {
+			s.send(n, "GET", "/find", "query:q", "")
+			if n < 12 {
+				s.send(n, "GET", "/find", "query:rare", []string{"", "a (b)"}[n%2])
+			}
+		}
+		s.step(6 * time.Hour)
+	}
+	if s.rule("GET /find|query:q") != nil {
+		t.Fatalf("setup: there is a rule: %s", s.rule("GET /find|query:q"))
+	}
+	if seen, ok := at("query:q"); !ok || seen != policy.Plain {
+		t.Errorf("always empty: %b %t\n%s", seen, ok, s.log())
+	}
+	doubts := s.pol.Current().Doubts("GET", "/find", []policy.Value{{Loc: "query", Name: "q", F: ex.Extract("q", "apple')) UNION SELECT 1")}})
+	if len(doubts) != 1 {
+		t.Errorf("no second opinion: %+v", doubts)
+	}
+	// Three regulars it misjudges are enough here too.
+	for _, n := range []int{1, 9, 17} {
+		s.w.Write(events.Event{T: s.now, Ref: events.NewRef(s.now), Client: fmt.Sprintf("c_%016x", n+1), Addr: fmt.Sprintf("a_%016x", n+1), Net: fmt.Sprintf("n_%016x", n/2+1),
+			Est: true, Action: "baseline", Method: "GET", Route: "/find", Status: 403, Policy: s.pol.Current().Version, Rules: []int{942190}, Points: 5,
+			Fields: []events.Field{{Loc: "query", Name: "q", Features: ex.Extract("q", "a) UNION (b")}},
+			Mis:    []policy.Mismatch{{Rule: "GET /find|query:q", Kind: "attack", Risky: true, Mode: policy.Block}}})
+	}
+	s.step(6 * time.Hour)
+	if _, ok := at("query:q"); ok {
+		t.Errorf("still asking\n%s", s.log())
+	}
+	for range 31 * 4 {
+		for n := range 40 {
+			s.send(n, "GET", "/find", "query:q", "")
+		}
+		s.step(6 * time.Hour)
+	}
+	if _, ok := at("query:q"); !ok {
+		t.Errorf("never asked again\n%s", s.log())
+	}
+	// Once people use it, it gets a rule like any other field.
+	for range 4 * 4 {
+		for n := range 100 {
+			s.send(n, "GET", "/find", "query:q", fmt.Sprint(n%9))
+		}
+		s.step(6 * time.Hour)
+	}
+	if _, ok := at("query:q"); ok || s.rule("GET /find|query:q") == nil {
+		t.Errorf("no rule: %s", s.log())
+	}
+}

@@ -12,32 +12,40 @@ var Harmless = policy.Groups(1<<uint(len(features.Names))-1) &^ policy.Groups(fe
 // usual is the share of people, one in this many, that makes a sign usual.
 const usual = 30
 
+// many reports whether one-off visitors matter: once they are more than
+// background noise. Where hardly anyone can be told to be real, that takes less.
+func (e *Evidence) many(s *Support) bool {
+	all := e.All.Clients()
+	share := all / 10
+	if e.Clean.Clients() < all/5 {
+		share = all / 50
+	}
+	return s != nil && s.Clients() >= max(fewPeople, share) && s.Nets() >= minNetworks
+}
+
+// Seen returns the signs people use, for telling what is unusual in a field. It
+// takes more than a handful on a busy site, or a few invented visitors could
+// decide it.
+func (e *Evidence) Seen() policy.Groups {
+	seen, all := policy.Plain, e.All.Clients()
+	for i := range features.Names {
+		g := features.Classes(1) << i
+		if s := e.Groups[g]; (s != nil && (s.Trusted || s.Some() && s.Clients()*usual >= all)) || e.many(e.OtherGroups[g]) {
+			seen |= policy.Groups(g)
+		}
+	}
+	return seen
+}
+
 // Derive returns the strictest rule that fits what real users send, or nil if
 // too little is known. need is the number of people that makes a thing normal.
 func Derive(e *Evidence, need int) *policy.Rule {
 	if !e.All.Enough(need) {
 		return nil
 	}
-	all := e.All.Clients()
-	// One-off visitors matter once they are more than background noise. Where
-	// hardly anyone can be told to be real, that takes less.
-	share := all / 10
-	if e.Clean.Clients() < all/5 {
-		share = all / 50
-	}
-	many := func(s *Support) bool {
-		return s != nil && s.Clients() >= max(fewPeople, share) && s.Nets() >= minNetworks
-	}
+	all, many := e.All.Clients(), e.many
 
-	// The signs people use, for telling later what is unusual here. It takes more
-	// than a handful on a busy site, or a few invented visitors could decide it.
-	seen := policy.Plain
-	for i := range features.Names {
-		g := features.Classes(1) << i
-		if s := e.Groups[g]; (s != nil && (s.Trusted || s.Some() && s.Clients()*usual >= all)) || many(e.OtherGroups[g]) {
-			seen |= policy.Groups(g)
-		}
-	}
+	seen := e.Seen()
 	words := e.Kinds[features.Word]
 	text := e.Texts.Some() || (words != nil && words.Enough(need) && words.Clients()*3 >= all)
 	if !text {

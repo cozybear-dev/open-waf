@@ -132,7 +132,8 @@ func (r *Rule) Check(f features.Features) Verdict {
 			// second opinion.
 			wordy := slices.Contains(r.Types, features.Word) && !slices.ContainsFunc(r.Types, numeric)
 			risky := f.Classes&Code != 0 || (!wordy && suspicious(f))
-			return Verdict{Kind: "type", Risky: risky, Soft: wordy && !risky && Groups(f.Classes)&^Plain == 0}
+			plain := wordy && !risky && Groups(f.Classes)&^Plain == 0 && (r.MaxLen == 0 || f.Len <= r.MaxLen)
+			return Verdict{Kind: "type", Risky: risky, Soft: plain}
 		case f.Neg && !r.Neg:
 			return Verdict{Kind: "negative"}
 		case r.MaxLen > 0 && f.Len > r.MaxLen:
@@ -193,6 +194,7 @@ func (r *Rule) Doubts(f features.Features) (Unusual, bool) {
 	u.Hard = v.Risky && !v.Soft
 	u.Compares = f.Classes&features.Equals != 0 && f.Classes&(features.Apostrophe|features.Everyday|features.Quote|features.Sequence|features.Hash) != 0
 	if len(r.Types) > 0 {
+		u.Compares = u.Compares || v.Kind == "type" // plain words where single ones go: that is nobody's phone number
 		return u, v.Risky || (v.Kind == "type" && f.Type == features.Text)
 	}
 	if r.Seen != 0 {

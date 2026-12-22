@@ -327,6 +327,8 @@ func (t *Tuner) collapse(paths []string) {
 
 // learn makes rules from evidence, and loosens those not yet in force.
 func (t *Tuner) learn(w *learn.Window, now time.Time) {
+	seen := map[string]*open{} // fields that still have no rule
+	defer func() { t.st.Open = seen }()
 	routes := sortedKeys(w.Routes)
 	slices.SortStableFunc(routes, func(a, b string) int { return w.Routes[b].All.Clients() - w.Routes[a].All.Clients() })
 	for _, route := range routes {
@@ -365,6 +367,13 @@ func (t *Tuner) learn(w *learn.Window, now time.Time) {
 			}
 			r := learn.Derive(e, w.Need)
 			if r == nil {
+				if l == nil && e.All.Some() && len(seen) < maxLearned {
+					o := &open{Seen: e.Seen()}
+					if was := t.st.Open[key]; was != nil {
+						o.Alone, o.Quiet = was.Alone, was.Quiet
+					}
+					seen[key] = o
+				}
 				continue
 			}
 			if len(r.Types) > 0 && t.cfg.Analyst && !amounts.MatchString(field) {
@@ -377,6 +386,9 @@ func (t *Tuner) learn(w *learn.Window, now time.Time) {
 				}
 				t.start(key, *r, now, why)
 				t.st.Rules[key].Support = e.All.Clients()
+				if was := t.st.Open[key]; was != nil {
+					t.st.Rules[key].Alone = was.Alone
+				}
 				continue
 			}
 			l.Rule.Seen = r.Seen // no part of what the rule accepts, so nothing to announce or to try out
@@ -504,6 +516,12 @@ func (c *crowd) add(m learn.Miss) {
 // returns the big changes, which need another check.
 func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 	big := map[string]bigChange{}
+	for _, key := range sortedKeys(t.st.Open) {
+		o := t.st.Open[key]
+		l := &Life{Alone: o.Alone, Quiet: o.Quiet}
+		t.opinions(key, l, w, w.Result(key, 0, 0).Misses, now)
+		o.Alone = l.Alone
+	}
 	for _, key := range sortedKeys(t.st.Rules) {
 		l := t.st.Rules[key]
 		route, field := split(key)

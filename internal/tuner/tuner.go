@@ -184,6 +184,15 @@ func (t *Tuner) build() *policy.Policy {
 			r.Fields[field] = &rule
 		}
 	}
+	for key, o := range t.st.Open {
+		name, field := split(key)
+		if r := p.Routes[name]; r != nil && t.st.Rules[key] == nil && !t.now().Before(o.Alone) {
+			if r.Open == nil {
+				r.Open = map[string]policy.Groups{}
+			}
+			r.Open[field] = o.Seen
+		}
+	}
 	for name, known := range t.st.Known {
 		r := p.Routes[name]
 		if r == nil {
@@ -301,6 +310,7 @@ func (t *Tuner) Accept(id string) error {
 	if l := t.st.Rules[h.Rule]; l != nil {
 		if h.Opinion {
 			t.trust(h.Rule, l)
+			delete(t.st.Held, id) // it may be filed under the name of a page since merged
 			t.note(h.Rule, "no longer asking the attack rules", "accepted by the operator")
 			return t.publish()
 		}
@@ -317,6 +327,9 @@ func (t *Tuner) Accept(id string) error {
 			t.goEasy(h.Rule, l, t.now(), ban, "as the operator asked")
 		}
 		l.Quiet = t.now()
+	} else if o := t.st.Open[h.Rule]; o != nil {
+		o.Alone = t.now().AddDate(10, 0, 0)
+		t.note(h.Rule, "no longer asking the attack rules", "accepted by the operator")
 	}
 	delete(t.st.Held, id)
 	return t.publish()
@@ -338,6 +351,8 @@ func (t *Tuner) Dismiss(id string) error {
 	}
 	if l := t.st.Rules[h.Rule]; l != nil {
 		l.Quiet = t.now()
+	} else if o := t.st.Open[h.Rule]; o != nil {
+		o.Quiet = t.now()
 	}
 	t.settle(h.Proposal, "refused", "dismissed by the operator")
 	delete(t.st.Held, id)
@@ -362,6 +377,8 @@ func (t *Tuner) Rollback(version int) error {
 		r, had := old[key]
 		if had && !r.Alone {
 			l.Alone = time.Time{} // that goes back as well
+		} else if had && r.Alone && !t.now().Before(l.Alone) {
+			l.Alone = t.now().Add(lasts)
 		}
 		if had && same(r, l.Rule) && r.Mode == l.Rule.Mode {
 			continue

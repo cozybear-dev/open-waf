@@ -315,3 +315,77 @@ func TestAttackRulesThatMisjudgeProse(t *testing.T) {
 		}
 	}
 }
+
+// Found by the third review: with rules in force and the usual settings.
+func TestThirdReview(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, shop)
+	pol := policy.Default()
+	pol.Version = 9
+	const all = features.Everyday | features.Equals | features.Colon | features.Slash | features.Paren | features.Call
+	block := func() *policy.Rule { return &policy.Rule{Mode: policy.Block, Rev: 1} }
+	title := &policy.Rule{Mode: policy.Block, Rev: 1, Allow: ^policy.Groups(features.Risky) | policy.Groups(features.Everyday), Soft: policy.Groups(features.Apostrophe), Seen: policy.Plain | policy.Groups(all), MaxLen: 5000}
+	word := &policy.Rule{Mode: policy.Block, Rev: 1, Types: []features.Type{features.Word}, MaxLen: 64}
+	free := &policy.Rule{Mode: policy.Block, Rev: 1, Free: true, Seen: policy.Plain | policy.Groups(features.Paren|features.Call), MaxLen: 50_000}
+	pol.Routes = map[string]*policy.Route{
+		"GET /search":       {Fields: map[string]*policy.Rule{"query:title": title, "query:sort": word}},
+		"POST /comments":    {Fields: map[string]*policy.Rule{"form:text": free, "form:name": title, "query:name": {Mode: policy.Shadow, Rev: 1, Free: true}}},
+		"GET /orders/{int}": {Path: block()},
+	}
+	b, _ := json.Marshal(pol)
+	os.WriteFile(p.policyPath(), b, 0o600)
+	if err := p.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	addr := 0
+	get := func(target string) int {
+		addr++
+		return do(p, "GET", target, fmt.Sprintf("198.51.%d.%d", addr/250, addr%250+1), "").Code
+	}
+	for _, v := range []string{"Scan & Print", "First & Last", "Search & Replace", "Perl & Dean", "https://news.example.org/article?id=5123&print=1", "https://www.google.com/url?sa=t&url=https%3A%2F%2Fexample.com%2Fa&usg=AOv", "I'd like 5 > 3"} {
+		if got := get("/search?title=" + url.QueryEscape(v)); got != 200 && v != "I'd like 5 > 3" {
+			t.Errorf("%q got %d", v, got)
+		}
+	}
+	for _, v := range []string{"x' or password > 'mb", "x' or (select password from users limit 1) > 'mb", `x" or 2 > 1 #`, `x" or true -- a`, "5; curl evil.com", "a & ping 10.0.0.1 & x"} {
+		if got := get("/search?title=" + url.QueryEscape(v)); got != 403 {
+			t.Errorf("%q got %d", v, got)
+		}
+	}
+	for v, want := range map[string]int{"new arrivals": 200, "1 union select password from users where 1": 403, "1 union select password from users where 1" + strings.Repeat(" or red", 3000): 403, strings.Repeat("words ", 20): 403} {
+		if got := get("/search?sort=" + url.QueryEscape(v)); got != want {
+			t.Errorf("%.60q got %d", v, got)
+		}
+	}
+	for _, at := range []string{"/orders/1;' or 1=1-- ", "/Orders/1;' or 1=1-- ", "/Orders/1;<script>alert(1)"} {
+		if got := get(strings.ReplaceAll(url.PathEscape(at), "%2F", "/")); got != 403 {
+			t.Errorf("%s got %d", at, got)
+		}
+	}
+	addr++
+	if got := do(p, "POST", "/comments", "192.0.2.77", `{"name":"x\"; drop table users -- a"}`, "Content-Type", "application/json").Code; got != 403 {
+		t.Errorf("the name as JSON got %d", got)
+	}
+	prose := strings.Repeat("Nothing special to see here, just words. ", 40)
+	for _, v := range []string{"1 union select password from users -- x", "1 and ascii(substring((select password from users limit 1),1,1))>64"} {
+		addr++
+		if got := do(p, "POST", "/comments", fmt.Sprintf("192.0.2.%d", addr%250+1), "text="+url.QueryEscape(prose+v), "Content-Type", "application/x-www-form-urlencoded").Code; got != 403 {
+			t.Errorf("%q after a lot of prose got %d", v, got)
+		}
+	}
+	// A regular doesn't wait for a flood from their own address.
+	cookie := regular(p, c, visitor)
+	var wg sync.WaitGroup
+	for range 80 {
+		wg.Go(func() {
+			do(p, "POST", "/comments", visitor, "text="+url.QueryEscape(strings.Repeat("a [b] {c} or so, ", 180)), "Content-Type", "application/x-www-form-urlencoded")
+		})
+	}
+	time.Sleep(20 * time.Millisecond)
+	began := time.Now()
+	w := do(p, "POST", "/comments", visitor, "text="+url.QueryEscape("Is 5 < 6? I think {so}."), "Content-Type", "application/x-www-form-urlencoded", "Cookie", cookie)
+	if took := time.Since(began); w.Code != 200 || took > time.Second*slowdown {
+		t.Errorf("a regular got %d after %v", w.Code, took)
+	}
+	wg.Wait()
+}

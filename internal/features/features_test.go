@@ -101,7 +101,7 @@ func TestDoubleEncodingIsJudgedByWhatItHides(t *testing.T) {
 	}
 	for _, v := range []string{
 		"%27", "%22", "%3Cscript%3E", "%2e%2e%2f", "..%2F", "%5c", "%00", "%0a", "%73elect", "%2520", "%2527",
-		"%c0%af", "%C3", "%C3x", "%ed%a0%80", "%EF%BC%9Cscript", "%E2%80%AE", "%", "%2", "%zz", "%u0027", "a%20b%27",
+		"%c0%af", "%C3", "%C3x", "%ed%a0%80", "%EF%BC%9Cscript", "%EF%BC%87", "%EF%BC%9B", "%E2%80%8B", "%E2%80%AE", "%", "%2", "%zz", "%u0027", "a%20b%27",
 	} {
 		if _, c, risky := Classify(v); !risky || c&Percent == 0 {
 			t.Errorf("%q passes as harmless", v)
@@ -119,6 +119,7 @@ func TestEverydayWriting(t *testing.T) {
 		"Bed & Breakfast / Guesthouse", "R&D / Sales", `24" monitor`, `Monitor 24", black`, "nice colour; find the sizes small", "vie;", "dances--and more", "yes -- no",
 		`all came different!" Alice replied`, `"Pat! Where are you?`, `כ"ח`, "--Não precisa", "the door-- Pray", `voice--"Pat!"`, "Alguien --respondió él--, que", "470; et", "atended!; que", `he said "no"; I left`,
 		"See https://a.example/?id=12&lang=en#top :-)", "https://a.example/?x=1&y=2 and /b?c=3&d=4",
+		"https://a.example/it%E2%80%99s-on%E2%80%93off?q=%EF%BC%8C&b=%F0%9F%98%80", "Scan & Print", "https://a.example/?id=5&print=1",
 		"OfKStgcjmKehh6--AAn6", "Pk2--f-", "PkBTz--", "3x--Kq_9--", "--aB3",
 		"si%3D3c80%2Csid%3Dp2334", "a%2Fb", "x%3Ay",
 		"$500-$1000", "80$", "80$.", "US$50", "Thanks ;)", "thanks;-)", "Tom&Jerry", "100%-cotton", "Bonjour ; merci", "Smith &amp; Sons", "caf&eacute; noir",
@@ -132,7 +133,7 @@ func TestEverydayWriting(t *testing.T) {
 		"&& whoami", "x&whoami", "& whoami", "x &whoami", "x & cat /etc/passwd", "x & ping -c 1 y", "a&b=c", "a & ", " & b", "x&&y",
 		"%27", "5%27", "5%2", "%d", "50%off", "%", "$(id)", "${x}", "$x", "x$5", "$", "a$",
 		"cat x > /tmp/y", "x >y", "a>b", "a<b", "<", "<x", "</a", "x</3>", "&lt;script&gt;", "&#39;", "&amp", " ; id", ";)", "a&Bc=d", "$$5", "x$5$(id)", "5$x",
-		"; id", ";", "1;2", "x;y", ");", "admin'--", "--", "a --", "a b---c", "1--", "17--x", "--", "----", "1-- a", "admin'-- x", "admin' -- x", "1 -- x", ")-- x", "'--", "..%2fetc", "%2e%2e%2fetc", "a..%2Fb", `a24"b`,
+		"; id", ";", "1;2", "x;y", ");", "admin'--", "--", "x' or y > 'a", `x" or 2 > 1 #`, `a" < 5`, "a --", "a b---c", "1--", "17--x", "--", "----", "1-- a", "admin'-- x", "admin' -- x", "1 -- x", ")-- x", "'--", "..%2fetc", "%2e%2e%2fetc", "a..%2Fb", `a24"b`,
 		`"`, `" or "`, `"a" "`, `a"b"c`, `" onmouseover="x`, `"a"b`, `alert("x")`, `"javascript:alert(1)"`, "`id`", "x; cat /etc/passwd", "a|b", "<b>",
 	} {
 		if _, c, risky := Classify(v); c&signs == 0 || !risky {

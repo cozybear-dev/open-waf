@@ -19,11 +19,12 @@ const (
 
 // Route is what is known about one kind of request.
 type Route struct {
-	Fields map[string]*Rule `json:"fields,omitempty"` // "query:page", "form:email", "json:items[].qty"
-	Known  []string         `json:"known,omitempty"`  // fields that belong here but have no rule yet
-	Params *Rule            `json:"params,omitempty"` // what an unknown field does; only its mode counts
-	Path   *Rule            `json:"path,omitempty"`   // what a wrong value in the path does; only its mode counts
-	Flags  []string         `json:"flags,omitempty"`  // oddities that are normal here
+	Fields map[string]*Rule  `json:"fields,omitempty"` // "query:page", "form:email", "json:items[].qty"
+	Known  []string          `json:"known,omitempty"`  // fields that belong here but have no rule yet
+	Open   map[string]Groups `json:"open,omitempty"`   // the signs people use in some of those
+	Params *Rule             `json:"params,omitempty"` // what an unknown field does; only its mode counts
+	Path   *Rule             `json:"path,omitempty"`   // what a wrong value in the path does; only its mode counts
+	Flags  []string          `json:"flags,omitempty"`  // oddities that are normal here
 }
 
 // Value is one field of a request.
@@ -119,6 +120,11 @@ func (p *Policy) prepare() error {
 		}
 		for _, k := range r.Known {
 			c.known[k] = true
+		}
+		for k := range r.Open {
+			if !reField.MatchString(k) {
+				return fmt.Errorf("%s: field %q must start with where it is sent", name, k)
+			}
 		}
 		for what, rule := range map[string]*Rule{"params": r.Params, "path": r.Path} {
 			if rule == nil {
@@ -513,8 +519,8 @@ type Doubt struct {
 }
 
 // Doubts lists the values of a request that are unusual enough to ask the
-// attack rules about. Fields without a rule aren't: there is no telling what is
-// usual, and links add new ones all the time.
+// attack rules about. Fields nobody has sent before aren't: links add new ones
+// all the time.
 func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (out []Doubt) {
 	n := p.lookup(shape, fields, others)
 	if n.node == nil {
@@ -541,7 +547,15 @@ func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (
 		}
 	}
 	for i, v := range fields {
-		if v.Loc == "file" || v.Loc == "path" {
+		if v.Loc == "file" {
+			continue
+		}
+		if v.Loc == "path" {
+			// The reading that fits may have left something out, such as what comes
+			// after a semicolon, and the app gets the address as it was sent.
+			if r := owner.route.Path; n.place > 0 && r != nil && !r.Alone && Stronger(r.Mode, Shadow) && oddName(v.F) {
+				out = append(out, Doubt{owner.name + "|path", r.Rev, 0, i, Unusual{Signs: Groups(v.F.Classes) &^ Plain, Compares: v.F.Classes&features.Equals != 0}})
+			}
 			continue
 		}
 		key := v.Loc + ":" + v.Name
@@ -556,6 +570,9 @@ func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (
 		refs, _ := n.rulesFor(c, v)
 		var first *Doubt
 		for _, r := range refs {
+			if !Stronger(r.rule.Mode, Shadow) {
+				continue // has no say yet
+			}
 			u, yes := r.rule.Doubts(v.F)
 			if !yes {
 				first = nil
@@ -567,6 +584,16 @@ func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (
 		}
 		if first != nil {
 			out = append(out, *first)
+		}
+		if len(refs) > 0 || c == nil || c.route.Params == nil {
+			continue
+		}
+		// No rule: too few people send it to make one, or it is always empty.
+		if seen, ok := c.route.Open[key]; ok {
+			open := Rule{Mode: c.route.Params.Mode, Free: true, Seen: seen}
+			if u, yes := open.Doubts(v.F); yes {
+				out = append(out, Doubt{c.name + "|" + key, 0, 0, i, u})
+			}
 		}
 	}
 	return out

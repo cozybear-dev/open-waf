@@ -173,8 +173,17 @@ func hidden(s string) (Classes, int) {
 	case ',', '!':
 		return Sentence, 3
 	}
-	if r, size := utf8.DecodeRune(b[:n]); r > 0x7F && r != utf8.RuneError && (r < 0xFF01 || r > 0xFF5E) && (unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)) {
+	r, size := utf8.DecodeRune(b[:n])
+	switch {
+	case r <= 0x7F, r == utf8.RuneError, !unicode.IsGraphic(r) && r != 0x200D: // that joins emoji
+	case r >= 0xFF01 && r <= 0xFF5E: // often folded to ASCII behind the WAF
+		if strings.ContainsRune("，．：？！（）～", r) {
+			return Other, 3 * size
+		}
+	case unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r):
 		return Letter, 3 * size
+	default:
+		return Other, 3 * size
 	}
 	return 0, 0
 }
@@ -208,6 +217,8 @@ func unhex(c byte) byte {
 // takes longer, and in anything longer it makes no difference.
 const maxBrief = 8 << 10
 
+const maxEntity = 10 // the length of &eacute; and the like
+
 // everyday reports whether the sign at i is written the way people do. Quotes
 // and dashes are judged together, by quoted and dashed.
 func everyday(s string, i int) bool {
@@ -225,7 +236,7 @@ func everyday(s string, i int) bool {
 			second, _ := utf8.DecodeRuneInString(s[i+2:])
 			return (word(first) || first == '.' || first == ')') && word(second)
 		}
-		return unicode.IsLetter(before) && after >= 'A' && after <= 'Z' && !strings.Contains(s, "=") // AT&T
+		return unicode.IsLetter(before) && after >= 'A' && after <= 'Z' // AT&T
 	case ';':
 		if before == ' ' && i >= 2 { // French puts a space before it
 			before, _ = utf8.DecodeLastRuneInString(s[:i-1])
@@ -322,15 +333,15 @@ func webAddress(s string) bool {
 var (
 	reCommand = regexp.MustCompile(` /[A-Za-z]| -[A-Za-z]| --[A-Za-z]`)
 	reCode    = regexp.MustCompile(`^([0-9]*[A-Za-z_]|--?[A-Za-z0-9_])[\w-]*$`) // random codes have -- in them now and then
-	reToken   = regexp.MustCompile(`\S*[&%]\S*`)
+	reToken   = regexp.MustCompile(`\S*[/?]\S*[&%]\S*`)
 	reEntity  = regexp.MustCompile(`^&(amp|nbsp|euro|copy|reg|deg|[A-Za-z]{1,2}(acute|grave|circ|uml|cedil|tilde|ring|slash|lig));`)
 	reCall    = regexp.MustCompile(`[A-Za-z0-9_]\(`)
 )
 
-// single holds the group of every ASCII character by itself.
+// single holds the group of every ASCII character, written as in code.
 var single = sync.OnceValue(func() (t [128]Classes) {
 	for i := range t {
-		t[i] = classify(string(rune(i)))
+		t[i] = classify("a" + string(rune(i)) + "a")
 	}
 	return t
 })
@@ -356,7 +367,7 @@ func Where(s string, want Classes, fn func(at int)) {
 			fn(i)
 		}
 	}
-	if want&Sequence != 0 {
+	if want&(Sequence|Everyday) != 0 {
 		for _, q := range []string{"../", "--", "/*"} {
 			for i := strings.Index(s, q); i >= 0 && i < len(s); {
 				fn(i)
@@ -375,7 +386,9 @@ func classify(s string) (c Classes) {
 	brief := len(s) <= maxBrief
 	dots := strings.Contains(s, "..") // then a hidden slash is no part of an ordinary address
 	joins := false                    // it has a sign that could join two commands
-	var places [][]int                // web addresses in it
+	compares := false                 // or one that could compare two values
+	equals := strings.Contains(s, "=")
+	var places [][]int // web addresses in it
 	if brief && strings.ContainsAny(s, "&%") {
 		for _, at := range reToken.FindAllStringIndex(s, -1) {
 			if webAddress(s[at[0]:at[1]]) {
@@ -393,8 +406,9 @@ func classify(s string) (c Classes) {
 		if brief && risky&(Pipe|Percent) != 0 && inPlace(i) {
 			return Everyday
 		}
-		if brief && everyday(s, i) {
+		if brief && everyday(s, i) && !(equals && s[i] == '&' && i > 0 && s[i-1] != ' ') { // a&B=c is no name
 			joins = joins || s[i] == '&' || s[i] == ';' || s[i] == '>'
+			compares = compares || (s[i] == '<' || s[i] == '>') && i > 0 && i+1 < len(s) && s[i-1] == ' ' && (s[i+1] == ' ' || s[i+1] == '=')
 			return Everyday
 		}
 		return risky
@@ -403,8 +417,8 @@ func classify(s string) (c Classes) {
 		if i < next {
 			continue
 		}
-		if r == '&' && brief {
-			if n := len(reEntity.FindString(s[i:])); n > 0 {
+		if r == '&' && brief && strings.IndexByte(s[i:min(i+maxEntity, len(s))], ';') > 0 {
+			if n := len(reEntity.FindString(s[i:min(i+maxEntity, len(s))])); n > 0 {
 				c, next = c|Everyday, i+n
 				continue
 			}
@@ -505,6 +519,9 @@ func classify(s string) (c Classes) {
 	}
 	if c&Quote != 0 && !strings.ContainsAny(s, "`＂｀") && quoted(s) && !reCall.MatchString(s) {
 		c = c&^Quote | Everyday
+	}
+	if compares && strings.ContainsAny(s, `'"#`) { // x' or y > 'a
+		c |= Angle
 	}
 	if joins && reCommand.MatchString(s) {
 		c |= Pipe

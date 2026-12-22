@@ -83,10 +83,19 @@ type Change struct {
 	Why     string    `json:"why,omitempty"`
 }
 
+// open is what is known about a field without a rule: too few people send it, or
+// it is always empty.
+type open struct {
+	Seen  policy.Groups `json:"seen"` // the signs they use
+	Alone time.Time     `json:"alone,omitzero"`
+	Quiet time.Time     `json:"quiet,omitzero"`
+}
+
 type state struct {
 	Frozen   bool                 `json:"frozen,omitempty"`
 	Rules    map[string]*Life     `json:"rules"`
 	Known    map[string][]string  `json:"known,omitempty"`
+	Open     map[string]*open     `json:"open,omitempty"` // fields without a rule
 	Flags    map[string][]string  `json:"flags,omitempty"`
 	Collapse []string             `json:"collapse,omitempty"`
 	Apart    map[string]time.Time `json:"apart,omitempty"` // paths whose names must not be taken as data until then

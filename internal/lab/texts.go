@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"openwaf/internal/features"
 	"openwaf/internal/learn"
@@ -45,6 +46,19 @@ func texts() map[string][]string {
 	for range 4000 {
 		out["titles and searches"] = append(out["titles and searches"], Phrase(rng, 8))
 		out["comments"] = append(out["comments"], Remark(rng, false))
+	}
+	// Smith & Sons, but also Scan & Print and links with &print=1.
+	word := func() string {
+		for {
+			if w := strings.Trim(Phrase(rng, 1), `.,;:!?"'()-“”‘’`); len(w) > 2 && !strings.ContainsAny(w, `"' `) {
+				return w
+			}
+		}
+	}
+	for range 5000 {
+		a, b := word(), word()
+		out["names with &, and links"] = append(out["names with &, and links"], strings.ToUpper(string([]rune(a)[:1]))+string([]rune(a)[1:])+" & "+strings.ToUpper(string([]rune(b)[:1]))+string([]rune(b)[1:]),
+			"https://news.example/"+url.PathEscape(a)+"?id=5123&"+url.QueryEscape(b)+"=1")
 	}
 	for _, h := range Humans() {
 		out["names, addresses, phone numbers"] = append(out["names, addresses, phone numbers"], h.Name(), h.Phone, h.Street, h.Company, h.Job, h.Site, h.City)
