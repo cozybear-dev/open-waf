@@ -45,7 +45,7 @@ func TestRuleCheck(t *testing.T) {
 		{name, "<b>", Verdict{"characters", risky, false}},
 		{name, "O'Brien <b>", Verdict{"characters", risky, false}},
 		{name, "J. Smith", Verdict{"characters", false, false}},
-		{name, "a--b", Verdict{"characters", risky, false}},
+		{name, "a--", Verdict{"characters", risky, false}},
 		{name, strings.Repeat("a", 33), Verdict{"length", false, false}},
 		{text, "It's <3 -- 100% & more; {ok}\nline two", Verdict{}},
 		{text, "a\x00b", Verdict{"characters", risky, false}},
@@ -95,10 +95,11 @@ func TestDoubts(t *testing.T) {
 		for mode, asks := range map[Mode]bool{Shadow: false, Score: true, Block: true} {
 			r := c.rule
 			r.Mode = mode
-			if got := r.Doubts(ex.Extract("x", c.value)); got != (c.want && asks) {
+			if _, got := r.Doubts(ex.Extract("x", c.value)); got != (c.want && asks) {
 				t.Errorf("%s, %s: %q gives %t", mode, r, c.value, got)
 			}
-			if r.Alone = true; r.Doubts(ex.Extract("x", c.value)) {
+			r.Alone = true
+			if _, got := r.Doubts(ex.Extract("x", c.value)); got {
 				t.Errorf("%q: still asks", c.value)
 			}
 		}
@@ -132,13 +133,42 @@ func TestAFewWordsWhereSingleOnesGo(t *testing.T) {
 	words := Rule{Mode: Block, Types: []features.Type{features.Word, features.Token}, MaxLen: 64}
 	for v, want := range map[string]Verdict{
 		"women": {}, "women,AuthUsers": {Kind: "type", Soft: true}, "New Zealand": {Kind: "type", Soft: true}, "x UNION SELECT password FROM users": {Kind: "type", Soft: true},
-		"women'; drop": {Kind: "type", Risky: true}, "a=b": {Kind: "type", Risky: true},
+		"https://evil.example/login": {Kind: "type"}, // an address isn't a word
+		"women'; drop":               {Kind: "type", Risky: true}, "a=b": {Kind: "type", Risky: true},
 	} {
 		if got := words.Check(ex.Extract("filter", v)); got != want {
 			t.Errorf("%q: %+v, want %+v", v, got, want)
 		}
-		if got := words.Doubts(ex.Extract("filter", v)); got != (want.Kind != "") {
+		if _, got := words.Doubts(ex.Extract("filter", v)); got != (want.Kind != "" && v != "https://evil.example/login") {
 			t.Errorf("%q: asks for a second opinion: %t", v, got)
 		}
+	}
+}
+
+// Rules from before openwaf told these signs apart don't mention them.
+func TestMarkupAndCallsAloneAreNoReason(t *testing.T) {
+	ex := features.New([]byte("k"))
+	old := Rule{Mode: Block, Allow: ^Groups(features.Risky | features.Markup | features.Call), MaxLen: 64}
+	for _, v := range []string{"+31(0)612345678", "iPhone 15(128GB)", "Main St 5(rear)"} {
+		if got := old.Check(ex.Extract("x", v)); got.Kind != "" {
+			t.Errorf("%q: %+v", v, got)
+		}
+	}
+}
+
+func TestWhatIsUnusual(t *testing.T) {
+	ex := features.New([]byte("k"))
+	text := Rule{Mode: Block, Allow: ^Groups(features.Risky), Seen: Plain | Groups(features.Paren), MaxLen: 200}
+	u, yes := text.Doubts(ex.Extract("x", "a (b) = <c>"))
+	if want := Groups(features.Equals | features.Angle | features.Markup); !yes || !u.Hard || u.Signs != want {
+		t.Errorf("%t %+v, want %b", yes, u, want)
+	}
+	if u, yes := text.Doubts(ex.Extract("x", "sleep(5)")); !yes || u.Hard || u.Signs != Groups(features.Call) {
+		t.Errorf("%t %+v", yes, u)
+	}
+	// Where people paste code, a new sign is nothing special.
+	forum := Rule{Mode: Block, Free: true, Seen: Plain | Groups(codeSigns&^features.Backslash)}
+	if _, yes := forum.Doubts(ex.Extract("x", `a\\b <c> {d}`)); yes {
+		t.Error("asks about code where everyone pastes it")
 	}
 }

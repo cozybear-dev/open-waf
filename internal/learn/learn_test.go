@@ -785,3 +785,27 @@ func TestRefusalsAreCounted(t *testing.T) {
 		t.Errorf("%+v, want %+v", got, want)
 	}
 }
+
+// Before openwaf told tags and calls apart, they were noted as < and (.
+func TestOldEvidenceOfTagsAndCalls(t *testing.T) {
+	b := newBench(t)
+	b.habit(24, "POST", "/form", "form:html", func(int) string { return `<b>x</b> (see f(1)), "y"` })
+	b.window()
+	for _, at := range b.store.periods() {
+		d := b.store.load(at)
+		d.Signs = 0
+		for _, r := range d.Routes {
+			for _, who := range r.Fields {
+				for _, s := range who {
+					s.Groups &^= features.Markup | features.Call
+				}
+			}
+		}
+		if err := b.store.save(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := b.rule("POST /form", "form:html"); r.Seen&policy.Groups(features.Markup|features.Call) != policy.Groups(features.Markup|features.Call) {
+		t.Errorf("%+v", r)
+	}
+}

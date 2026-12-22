@@ -9,6 +9,9 @@ import (
 // of them: refusing the first visitor called Zoë would gain nothing.
 var Harmless = policy.Groups(1<<uint(len(features.Names))-1) &^ policy.Groups(features.Risky)
 
+// usual is the share of people, one in this many, that makes a sign usual.
+const usual = 30
+
 // Derive returns the strictest rule that fits what real users send, or nil if
 // too little is known. need is the number of people that makes a thing normal.
 func Derive(e *Evidence, need int) *policy.Rule {
@@ -26,10 +29,12 @@ func Derive(e *Evidence, need int) *policy.Rule {
 		return s != nil && s.Clients() >= max(fewPeople, share) && s.Nets() >= minNetworks
 	}
 
-	// The signs people use, for telling later what is unusual here.
+	// The signs people use, for telling later what is unusual here. It takes more
+	// than a handful on a busy site, or a few invented visitors could decide it.
 	seen := policy.Plain
 	for i := range features.Names {
-		if g := features.Classes(1) << i; (e.Groups[g] != nil && e.Groups[g].Some()) || many(e.OtherGroups[g]) {
+		g := features.Classes(1) << i
+		if s := e.Groups[g]; (s != nil && s.Some() && s.Clients()*usual >= all) || many(e.OtherGroups[g]) {
 			seen |= policy.Groups(g)
 		}
 	}
@@ -71,6 +76,9 @@ func Derive(e *Evidence, need int) *policy.Rule {
 		s := e.Groups[g]
 		if s != nil && s.Some() && g != features.Apostrophe {
 			punctuation++
+			if g == features.Everyday && s.Clients()*4 >= all {
+				punctuation++ // several signs in one, and not just the odd company name
+			}
 		}
 		switch {
 		case s != nil && s.Enough(need):

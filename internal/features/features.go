@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -65,7 +66,7 @@ const (
 	Bracket  // [ ]
 	Sequence // ../ -- /*
 	Apostrophe
-	Everyday // " & % $ the way people write them: "red shoes", Smith & Sons, 50% off, $80
+	Everyday // " & % $ ; -- the way people write them: "red shoes", Smith & Sons, 50% off, $80
 	Markup   // < where a tag starts, unlike in <3
 	Call     // ( after a name, unlike in "kid(s)"
 )
@@ -208,7 +209,7 @@ func unhex(c byte) byte {
 const maxBrief = 8 << 10
 
 // everyday reports whether the sign at i is written the way people do. Quotes
-// are judged together, by quoted.
+// and dashes are judged together, by quoted and dashed.
 func everyday(s string, i int) bool {
 	before, _ := utf8.DecodeLastRuneInString(s[:i])
 	after, _ := utf8.DecodeRuneInString(s[i+1:])
@@ -221,12 +222,32 @@ func everyday(s string, i int) bool {
 			return (word(first) || first == '.' || first == ')') && word(second)
 		}
 		return before >= 'A' && before <= 'Z' && after >= 'A' && after <= 'Z' // AT&T
+	case ';':
+		return unicode.IsLetter(before) && (i+1 == len(s) || after == ' ' || after == '\n' || after == '\r')
 	case '%':
 		return before >= '0' && before <= '9' && (i+1 == len(s) || strings.ContainsRune(" ,.!?):;", after))
 	case '$':
 		return after >= '0' && after <= '9' && (i == 0 || before == ' ' || before == '(')
 	}
 	return false
+}
+
+// dashed reports whether every -- stands between words, for want of a longer dash.
+// At the end, SQL would take it for the start of a comment.
+func dashed(s string) bool {
+	for i := 0; ; {
+		n := strings.Index(s[i:], "--")
+		if n < 0 {
+			return true
+		}
+		i += n
+		before, _ := utf8.DecodeLastRuneInString(strings.TrimSuffix(s[:i], " "))
+		after, _ := utf8.DecodeRuneInString(strings.TrimPrefix(s[i+2:], " "))
+		spaced := i > 0 && s[i-1] == ' '
+		if i += 2; !unicode.IsLetter(before) || !unicode.IsLetter(after) || spaced != (i < len(s) && s[i] == ' ') {
+			return false
+		}
+	}
 }
 
 // quoted reports whether every double quote opens or closes a quotation, as in
@@ -239,6 +260,9 @@ func quoted(s string) bool {
 		}
 		before, _ := utf8.DecodeLastRuneInString(s[:i])
 		after, _ := utf8.DecodeRuneInString(s[i+1:])
+		if !open && before >= '0' && before <= '9' && (i+1 == len(s) || strings.ContainsRune(" ,.)", after)) {
+			continue // inches
+		}
 		if !open {
 			if (i > 0 && before != ' ' && before != '(' && before != '\n') || !(unicode.IsLetter(after) || unicode.IsNumber(after)) || after == utf8.RuneError {
 				return false
@@ -256,6 +280,12 @@ var (
 	reParameter = regexp.MustCompile(`^[\w.%\[\]-]+=`)
 )
 
+// passedOn reports whether a value goes on with an escape for something that web
+// addresses consist of, as when one is passed on in another.
+func passedOn(s string) bool {
+	return len(s) >= 3 && strings.Contains(" 3A 2F 3F 3D 26 23 2B 40 ", " "+strings.ToUpper(s[1:3])+" ")
+}
+
 // webAddress reports whether a value is a web address in which every & separates
 // two parameters and every escape stands for something addresses consist of, as
 // when one is passed on in another.
@@ -264,19 +294,16 @@ func webAddress(s string) bool {
 	if !rePlace.MatchString(s) {
 		return false
 	}
-	query := strings.IndexByte(s, '?')
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '&':
-			if query < 0 || i < query || !reParameter.MatchString(s[i+1:min(len(s), i+80)]) {
+			if !reParameter.MatchString(s[i+1 : min(len(s), i+80)]) {
 				return false
 			}
 		case '%':
 			if _, n := hidden(s[i:]); n > 0 {
 				i += n - 1
-				continue
-			}
-			if i+2 >= len(s) || !strings.Contains(" 3A 2F 3F 3D 26 23 2B 40 ", " "+strings.ToUpper(s[i+1:i+3])+" ") {
+			} else if !passedOn(s[i:]) {
 				return false
 			}
 		}
@@ -287,13 +314,57 @@ func webAddress(s string) bool {
 // Signs of code rather than writing: a path or an option after a command, and a
 // call such as alert("x").
 var (
-	reCommand = regexp.MustCompile(` /| -[A-Za-z-]`)
+	reCommand = regexp.MustCompile(` /[A-Za-z]| -[A-Za-z]| --[A-Za-z]`)
 	reCall    = regexp.MustCompile(`[A-Za-z0-9_]\(`)
 )
+
+// single holds the group of every ASCII character by itself.
+var single = sync.OnceValue(func() (t [128]Classes) {
+	for i := range t {
+		t[i] = classify(string(rune(i)))
+	}
+	return t
+})
+
+// Where calls fn with the place of every sign of the given groups, roughly: where
+// a tag or a call is wanted, it reports every < or (.
+func Where(s string, want Classes, fn func(at int)) {
+	if want&Markup != 0 {
+		want |= Angle
+	}
+	if want&Call != 0 {
+		want |= Paren
+	}
+	if want&Everyday != 0 {
+		want |= Quote | Pipe | Dollar | Percent | Semicolon
+	}
+	t := single()
+	for i, r := range s {
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		if r < 128 && t[r]&want != 0 || (r == utf8.RuneError && want&Control != 0) {
+			fn(i)
+		}
+	}
+	if want&Sequence != 0 {
+		for _, q := range []string{"../", "--", "/*"} {
+			for i := strings.Index(s, q); i >= 0 && i < len(s); {
+				fn(i)
+				n := strings.Index(s[i+1:], q)
+				if n < 0 {
+					break
+				}
+				i += 1 + n
+			}
+		}
+	}
+}
 
 func classify(s string) (c Classes) {
 	next := 0
 	brief := len(s) <= maxBrief
+	dots := strings.Contains(s, "..") // then a hidden slash is no part of an ordinary address
 	asWritten := func(i int, risky Classes) Classes {
 		if brief && everyday(s, i) {
 			return Everyday
@@ -307,6 +378,10 @@ func classify(s string) (c Classes) {
 		if r == '%' {
 			if g, n := hidden(s[i:]); n > 0 {
 				c, next = c|g, i+n
+				continue
+			}
+			if brief && passedOn(s[i:]) && !dots {
+				c, next = c|Everyday, i+3
 				continue
 			}
 		}
@@ -362,7 +437,7 @@ func classify(s string) (c Classes) {
 			case '\\':
 				c |= Backslash
 			case ';':
-				c |= Semicolon
+				c |= asWritten(i, Semicolon)
 			case ':':
 				c |= Colon
 			case '=':
@@ -386,8 +461,10 @@ func classify(s string) (c Classes) {
 			}
 		}
 	}
-	if strings.Contains(s, "../") || strings.Contains(s, "--") || strings.Contains(s, "/*") {
+	if strings.Contains(s, "../") || strings.Contains(s, "/*") || (strings.Contains(s, "--") && !(brief && dashed(s))) {
 		c |= Sequence
+	} else if strings.Contains(s, "--") {
+		c |= Everyday
 	}
 	if !brief {
 		return c
@@ -398,7 +475,7 @@ func classify(s string) (c Classes) {
 	if c&Quote != 0 && !strings.ContainsAny(s, "`＂｀") && quoted(s) && !reCall.MatchString(s) {
 		c = c&^Quote | Everyday
 	}
-	if c&Everyday != 0 && strings.Contains(s, "&") && reCommand.MatchString(s) {
+	if c&Everyday != 0 && strings.ContainsAny(s, "&;") && reCommand.MatchString(s) {
 		c |= Pipe
 	}
 	return c

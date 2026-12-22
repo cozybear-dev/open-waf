@@ -31,7 +31,7 @@ type Life struct {
 	Quiet   time.Time   `json:"quiet,omitzero"`    // the operator has seen what happened before
 	Hold    time.Time   `json:"hold,omitzero"`     // the operator decided; hands off until then
 	Pinned  bool        `json:"pinned,omitempty"`
-	Alone   time.Time   `json:"alone,omitzero"`  // no second opinion since then
+	Alone   time.Time   `json:"alone,omitzero"`  // no second opinion until then
 	Tight   bool        `json:"tight,omitempty"` // made stricter on purpose; learning leaves it so
 	Next    *Candidate  `json:"next,omitempty"`
 	Was     *Undoable   `json:"was,omitempty"`
@@ -66,6 +66,7 @@ type Held struct {
 	Since   time.Time           `json:"since"`
 	Last    time.Time           `json:"last"`
 
+	Opinion   bool         `json:"opinion,omitempty"`  // accepting means no more second opinions here
 	Next      *policy.Rule `json:"next,omitempty"`     // accepting means this stricter rule
 	Harmless  int          `json:"harmless,omitempty"` // visitors who stand against it with something harmless
 	Proposal  string       `json:"proposal,omitempty"`

@@ -35,6 +35,7 @@ type Event struct {
 	Checked bool      `json:"ck,omitempty"`    // refused, but the attack rules did look at it
 	Watched bool      `json:"w,omitempty"`     // passed on after all, since openwaf was only watching
 	Points  int       `json:"points,omitempty"`
+	Foreign bool      `json:"fr,omitempty"` // refused on a second opinion, but maybe sent by another website
 
 	Mis    []policy.Mismatch `json:"mis,omitempty"` // how it differed from the baseline
 	Policy int               `json:"policy"`

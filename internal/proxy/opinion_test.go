@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"openwaf/internal/config"
 	"openwaf/internal/features"
@@ -117,5 +119,99 @@ func TestAnAttackCannotHideBehindOddities(t *testing.T) {
 	}
 	if got := send("198.51.100.2", "so {odd}"); got != 200 {
 		t.Errorf("oddities got %d", got)
+	}
+}
+
+// Nobody can hide an attack for certain behind a heap of other oddities, and
+// trying doesn't stay without consequences.
+func TestHidingAmongALotOfUnusualText(t *testing.T) {
+	t.Parallel()
+	const attack = "<script>alert(document.cookie)</script>"
+	many := func(n int, v string) string { return strings.Repeat("text="+url.QueryEscape(v)+"&", n) }
+	for _, c := range []struct {
+		name, body string
+		seen       features.Classes
+		least      int // of 20
+	}{
+		{"five long values first", many(5, strings.Repeat("a (b) or so, ", 75)) + "text=" + url.QueryEscape(attack), 0, 9},
+		{"64 short values first", many(64, "a (b)") + "text=" + url.QueryEscape(attack), 0, 15},
+		{"in the middle of a long text", "text=" + url.QueryEscape(strings.Repeat("it's Ann's ", 210)+attack+strings.Repeat("it's Ann's ", 210)), 0, 9},
+		{"the same, where people use apostrophes", "text=" + url.QueryEscape(strings.Repeat("it's Ann's ", 210)+attack+strings.Repeat("it's Ann's ", 210)), features.Apostrophe, 20},
+	} {
+		p, _ := setup(t, shop)
+		suggest(t, p, policy.Score, c.seen)
+		stopped := 0
+		for i := range 20 {
+			addr := fmt.Sprintf("198.51.100.%d", i+1)
+			if do(p, "POST", "/comments", addr, c.body, "Content-Type", "application/x-www-form-urlencoded").Code == 403 {
+				stopped++
+			} else if stageOf(p, addr) < 1 {
+				t.Errorf("%s: got through without raising suspicion", c.name)
+			}
+		}
+		if stopped < c.least {
+			t.Errorf("%s: %d of 20 stopped", c.name, stopped)
+		}
+	}
+}
+
+func TestSecondOpinionsAreCheap(t *testing.T) {
+	p, _ := setup(t, shop, func(c *config.Config) { c.OnError = "closed" }) // so that the other check runs first too
+	suggest(t, p, policy.Score, 0)
+	body := strings.Repeat("text="+url.QueryEscape(strings.Repeat("a (b) or so, ", 75))+"&", 64)
+	best := time.Hour
+	for i := range 5 {
+		began := time.Now()
+		do(p, "POST", "/comments", fmt.Sprintf("198.51.100.%d", i+1), body, "Content-Type", "application/x-www-form-urlencoded")
+		best = min(best, time.Since(began))
+	}
+	if best > 200*time.Millisecond {
+		t.Errorf("90 KB took %v", best)
+	}
+}
+
+// Another website can make a visitor's browser ask for anything. The request is
+// refused all the same, but the visitor isn't to blame.
+func TestSecondOpinionAboutARequestFromAnotherSite(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, shop)
+	suggest(t, p, policy.Score, 0)
+	regular := strings.Split(do(p, "GET", "/", visitor, "", "Accept", "text/html").Header().Get("Set-Cookie"), ";")[0]
+	for range 30 {
+		do(p, "GET", "/", visitor, "", "Cookie", regular)
+	}
+	c.advance(26 * time.Hour)
+	bad := "/search?page=" + url.QueryEscape("1 UNION SELECT password FROM users")
+	for range 5 {
+		if w := do(p, "GET", bad, visitor, "", "Cookie", regular, "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Dest", "image"); w.Code != 403 {
+			t.Fatalf("got %d", w.Code)
+		}
+	}
+	if w := do(p, "GET", "/", visitor, "", "Cookie", regular); w.Code != 200 {
+		t.Errorf("afterwards the visitor gets %d", w.Code)
+	}
+	n := 0
+	for _, e := range logged(t, p) {
+		if e.Action == "baseline" {
+			n++
+			if !e.Foreign || !e.Est || e.After > 1 {
+				t.Errorf("%+v", e)
+			}
+		}
+	}
+	if n != 5 {
+		t.Errorf("%d refusals logged", n)
+	}
+}
+
+// What these say about honest text was measured in the lab.
+func TestAttackRulesThatMisjudgeProse(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, shop)
+	suggest(t, p, policy.Score, 0)
+	for i, v := range []string{"They came late (again); make haste next time", "After a time she heard {a little} pattering", "(76)/068-3810", "Nice colour: find the sizes (a bit) small"} {
+		if w := do(p, "POST", "/comments", fmt.Sprintf("198.51.100.%d", i+1), "text="+url.QueryEscape(v), "Content-Type", "application/x-www-form-urlencoded"); w.Code != 200 {
+			t.Errorf("%q got %d", v, w.Code)
+		}
 	}
 }

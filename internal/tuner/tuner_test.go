@@ -707,9 +707,9 @@ func TestOperatorsOwnSettingsSurvive(t *testing.T) {
 }
 
 // oppose is a value that the attack rules recognised, next to being unusual.
-func (s *site) oppose(n int, value string) {
+func (s *site) oppose(n int, value string, foreign bool) {
 	s.w.Write(events.Event{T: s.now, Ref: events.NewRef(s.now), Client: fmt.Sprintf("c_%016x", n+1), Addr: fmt.Sprintf("a_%016x", n+1), Net: fmt.Sprintf("n_%016x", n/2+1),
-		Est: n < 5000, Action: "baseline", Method: "GET", Route: "/search", Status: 403, Policy: s.pol.Current().Version, Rules: []int{942100}, Points: 5,
+		Est: n < 5000, Action: "baseline", Method: "GET", Route: "/search", Status: 403, Policy: s.pol.Current().Version, Rules: []int{942190}, Points: 5, Foreign: foreign,
 		Fields: []events.Field{{Loc: "query", Name: "page", Features: ex.Extract("page", value)}},
 		Mis:    []policy.Mismatch{{Rule: page, Rev: s.rule(page).Rev, Kind: "attack", Risky: true, Mode: policy.Block}}})
 }
@@ -717,42 +717,83 @@ func (s *site) oppose(n int, value string) {
 // The second opinion can be wrong about a field. Then it has no say there for a
 // while, and the rule itself stays as it is.
 func TestASecondOpinionThatRefusesRegularsIsDropped(t *testing.T) {
+	newcomers := func(n int) (out []int) {
+		for i := range n {
+			out = append(out, 5001+2*i)
+		}
+		return out
+	}
 	for _, c := range []struct {
-		name string
-		who  []int
-		want bool
+		name          string
+		who           []int
+		foreign       bool
+		dropped, asks bool
 	}{
-		{"one regular", []int{1, 1, 1}, false},
-		{"two in one network", []int{2, 3}, false},
-		{"two regulars", []int{1, 9}, true},
-		{"two strangers", []int{7001, 7009}, false},
+		{"one regular, once", []int{1}, false, false, false},
+		{"one regular, often", []int{1, 1, 1}, false, false, true},
+		{"three in one or two networks", []int{2, 3, 4}, false, false, true},
+		{"three regulars", []int{1, 9, 17}, false, true, false},
+		{"three regulars with three texts each", []int{1, 9, 17, 1, 9, 17, 1, 9, 17}, false, true, false},
+		{"three regulars, sent by another website", []int{1, 9, 17}, true, false, false},
+		{"five invented visitors", newcomers(5), false, false, false},
+		{"a crowd of newcomers", newcomers(12), false, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := settled(t)
-			before := *s.rule(page)
 			for _, n := range c.who {
-				s.oppose(n, "select 5 from 1")
+				for range 6 {
+					if n > 5000 {
+						s.visit(n, "3")
+					}
+				}
+			}
+			before := *s.rule(page)
+			for i, n := range c.who {
+				s.oppose(n, []string{"select 5 from 1", "f(x) {y}", "<b> = 7"}[i/3%3], c.foreign)
 			}
 			s.step(6 * time.Hour)
-			r := s.rule(page)
-			if r.Alone != c.want {
-				t.Fatalf("second opinion dropped: %t\n%s", r.Alone, s.log())
+			r, held := s.rule(page), s.tuner.Status().Held
+			if r.Alone != c.dropped || (len(held) == 1) != c.asks {
+				t.Fatalf("dropped: %t, asks: %+v\n%s", r.Alone, held, s.log())
 			}
-			if !same(*r, before) || r.Mode != policy.Block || r.Rev != before.Rev || len(s.tuner.Status().Held) > 0 {
-				t.Errorf("the rule itself changed: %+v, was %+v, waiting %+v", *r, before, s.tuner.Status().Held)
+			if !same(*r, before) || r.Mode != policy.Block || r.Rev != before.Rev {
+				t.Errorf("the rule itself changed: %+v, was %+v", *r, before)
 			}
-			if !c.want {
-				return
+			if c.asks {
+				if err := s.tuner.Accept(held[0].ID); err != nil {
+					t.Fatal(err)
+				}
+				s.step(6 * time.Hour)
+				s.days(31, 20, 1, small)
+				if !s.rule(page).Alone || len(s.tuner.Status().Held) != 0 {
+					t.Errorf("the operator's answer didn't last\n%s", s.log())
+				}
 			}
-			s.days(29, 20, 1, small)
-			if !s.rule(page).Alone {
-				t.Error("asked again too soon")
-			}
-			s.days(2, 20, 1, small)
-			if s.rule(page).Alone {
-				t.Errorf("never asked again\n%s", s.log())
+			if c.dropped {
+				s.days(29, 20, 1, small)
+				if !s.rule(page).Alone {
+					t.Error("asked again too soon")
+				}
+				s.days(2, 20, 1, small)
+				if s.rule(page).Alone {
+					t.Errorf("never asked again\n%s", s.log())
+				}
 			}
 		})
+	}
+}
+
+func TestAPinnedRuleCanDoWithoutASecondOpinion(t *testing.T) {
+	s := settled(t)
+	if err := s.tuner.Pin(page, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{1, 9, 17} {
+		s.oppose(n, "select 5 from 1", false)
+	}
+	s.step(6 * time.Hour)
+	if !s.rule(page).Alone {
+		t.Error(s.log())
 	}
 }
 
@@ -772,5 +813,26 @@ func TestRulesKeepTrackOfTheSignsPeopleUse(t *testing.T) {
 	})
 	if r := s.rule(page); r.Seen != policy.Plain|policy.Groups(features.Paren) || r.Rev != was.Rev {
 		t.Errorf("seen %b rev %d, was %b rev %d\n%s", r.Seen, r.Rev, was.Seen, was.Rev, s.log())
+	}
+	s.days(32, 60, 1, texts)
+	if r := s.rule(page); r.Seen != policy.Plain {
+		t.Errorf("nobody has used it for a month, and it still counts as usual: %b", r.Seen)
+	}
+}
+
+// On a busy site a handful of invented visitors doesn't decide what is usual.
+func TestAFewVisitorsDoNotMakeASignUsual(t *testing.T) {
+	s := newSite(t)
+	texts := func(p, v int) string { return []string{"red shoes", "size 10-12", "blue lamp"}[(p+v)%3] }
+	for range 5 * 4 {
+		for n := range 5 {
+			for range 5 {
+				s.visit(5001+2*n, "i <b it, kids(only) {y}")
+			}
+		}
+		s.days(0.25, 300, 1, texts)
+	}
+	if r := s.rule(page); r == nil || r.Seen != policy.Plain {
+		t.Errorf("%+v\n%s", r, s.log())
 	}
 }

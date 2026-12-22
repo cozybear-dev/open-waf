@@ -112,6 +112,9 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 	if err := p.tracker.Load(p.statePath()); err != nil {
 		slog.Error("client history is unreadable, starting without it", "error", err)
 	}
+	if err := p.watched(); err != nil {
+		return nil, err
+	}
 	p.policyMark = modified(p.policyPath()) // before reading, so no change is missed
 	if err := p.policy.Reload(); err != nil {
 		slog.Error("policy rejected, using the built-in one", "error", err)
@@ -150,6 +153,24 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		ErrorLog:       slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 	return p, nil
+}
+
+// watched remembers that openwaf was only watching. Once it starts to protect,
+// nobody should be blocked for what they did unhindered before.
+func (p *Proxy) watched() error {
+	mark := filepath.Join(p.cfg.DataDir, "watched")
+	if p.cfg.Watching() {
+		return os.WriteFile(mark, nil, 0o600)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		return nil
+	}
+	p.tracker.Pardon()
+	if err := p.tracker.Save(p.statePath(), p.now()); err != nil {
+		return err
+	}
+	slog.Info("from watching to protecting: everyone starts with a clean slate")
+	return os.Remove(mark)
 }
 
 // BreakerPath is where the proxy tells the tuner about paused rules.

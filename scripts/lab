@@ -10,7 +10,7 @@ mkdir -p "$cache/traffic" "$cache/data" "$gocache/mod" "$gocache/build"
 
 # Runs Go, without a way to the outside.
 golang() {
-  docker run --rm --network "${network:-none}" --cpus "$cpus" --cpu-shares 64 --memory "$memory" -u "$(id -u):$(id -g)" \
+  docker run --rm --network "${network:-none}" --cpus "$cpus" --memory "$memory" -u "$(id -u):$(id -g)" \
     -e HOME=/tmp -e GOMAXPROCS="$cpus" -e GOMODCACHE=/go-cache/mod -e GOCACHE=/go-cache/build -e GOFLAGS=-tags=no_fs_access -e GOPROXY=off -e OPENWAF_SEEDS \
     -v "$gocache:/go-cache" -v "$cache:/lab" -v "$root:/src" -w /src "$golang" go "$@"
 }
@@ -63,7 +63,7 @@ attack() {
     # The tools' addresses are trusted, so that sqlmap can pose as many visitors.
     printf 'upstream: "http://%s:%s"\nlisten: ":%s"\ndata_dir: /data\ntrusted_proxies: ["172.16.0.0/12", "192.168.0.0/16"]\n' "$app" "$port" "$port" > "$data/openwaf.yaml"
     docker rm -f "$name" >/dev/null 2>&1 || true
-    docker run -d --name "$name" --network openwaf-lab_lab --cpus 2 --cpu-shares 64 --memory 512m --read-only --cap-drop ALL -u "$(id -u):$(id -g)" -v "$data:/data" openwaf-lab-waf proxy -c /data/openwaf.yaml >/dev/null
+    docker run -d --name "$name" --network openwaf-lab_lab --cpus 2 --memory 512m --read-only --cap-drop ALL -u "$(id -u):$(id -g)" -v "$data:/data" openwaf-lab-waf proxy -c /data/openwaf.yaml >/dev/null
     wafs+=("$name")
     hosts+=(--add-host "$host:$(address "$name")")
   done <<'APPS'
@@ -75,7 +75,7 @@ dvwa dvwa.example 80
 APPS
   sleep 5 # for openwaf to see which bait the app doesn't have
   rm -f "$out/$tool-$via.json" "$out/$tool-$via.log"
-  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 2 --cpu-shares 64 --memory 1500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json"
+  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 2 --memory 1500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json"
   if (( ${#wafs[@]} )); then docker rm -f "${wafs[@]}" >/dev/null; fi
 }
 

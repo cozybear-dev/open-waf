@@ -343,6 +343,16 @@ func (t *Tracker) Allow(id Identity, now time.Time) bool {
 	return true
 }
 
+// Pardon ends every block and suspicion. What visitors have done well stays, and
+// so does being caught by bait.
+func (t *Tracker) Pardon() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range t.m {
+		s.Score, s.Until, s.Block, s.ShortAt, s.Long, s.LongAt, s.Reasons = 0, time.Time{}, 0, time.Time{}, 0, time.Time{}, nil
+	}
+}
+
 // Unblock clears a client's record, that of its address, and those of everyone
 // else using that address, so nobody stays blocked by association.
 func (t *Tracker) Unblock(key string) bool {

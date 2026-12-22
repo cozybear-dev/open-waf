@@ -428,7 +428,7 @@ func span(start time.Time, h uint8) (time.Time, time.Time) {
 func (s *Store) each(all []time.Time, fn func(*digest)) error {
 	for _, at := range all {
 		d := newDigest(at)
-		d.Askers = 0 // unless the file says so
+		d.Askers, d.Signs = 0, 0 // unless the file says so
 		if s.read(at, 4, &d.digestHead, &d.Clients, &d.Routes, &d.Lost) == nil {
 			fn(d)
 		}
@@ -541,6 +541,14 @@ func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
 			for ci, s := range who {
 				if p := people[ci]; p != nil && !p.Bad && !p.Hostile() {
 					from, to := span(d.Start, s.Hours)
+					if d.Signs == 0 { // some of these will have been a tag or a call
+						if s.Groups&features.Angle != 0 {
+							s.Groups |= features.Markup
+						}
+						if s.Groups&features.Paren != 0 {
+							s.Groups |= features.Call
+						}
+					}
 					e.add(p, s, from, to)
 					if w.Real(p) {
 						e.Real.add(p, from, to)
@@ -590,8 +598,9 @@ func (e *Evidence) add(p *Person, s *seen, from, to time.Time) {
 	}
 	for g := s.Groups &^ features.Classes(policy.Plain&^policy.Groups(features.Sentence)); g != 0; g &= g - 1 {
 		who := support(groups, g&-g)
-		// Of the harmless ones it only matters that several people use them.
-		if g&-g&(features.Risky|features.Sentence) == 0 && who.n >= fewPeople && len(who.nets) >= minNetworks {
+		// Of the harmless ones it only matters whether they are usual, and this many
+		// always are.
+		if g&-g&(features.Risky|features.Sentence) == 0 && who.n >= maxNetworks*perNetwork/usual {
 			continue
 		}
 		who.add(p, from, to)

@@ -3,6 +3,7 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"slices"
 	"strings"
 
@@ -131,7 +132,7 @@ func (r *Rule) Check(f features.Features) Verdict {
 			// If they are the only kind, a choice was made for a fixed set.
 			wordy := slices.Contains(r.Types, features.Word) && !slices.ContainsFunc(r.Types, numeric)
 			risky := f.Classes&Code != 0 || (!wordy && suspicious(f))
-			return Verdict{Kind: "type", Risky: risky, Soft: wordy && !risky && len(r.Types) > 1}
+			return Verdict{Kind: "type", Risky: risky, Soft: wordy && !risky && len(r.Types) > 1 && Groups(f.Classes)&^Plain == 0}
 		case f.Neg && !r.Neg:
 			return Verdict{Kind: "negative"}
 		case r.MaxLen > 0 && f.Len > r.MaxLen:
@@ -142,7 +143,8 @@ func (r *Rule) Check(f features.Features) Verdict {
 	// Everyday writing may turn up in any text, such as the first customer called
 	// Smith & Sons, so it never gets anyone refused.
 	soft := features.Classes(r.Soft) | features.Everyday&^features.Classes(r.Allow)
-	extra := f.Classes &^ (features.Classes(r.Allow) | soft)
+	// Markup and calls only matter for a second opinion, see Doubts.
+	extra := f.Classes &^ (features.Classes(r.Allow) | soft | features.Markup | features.Call)
 	if r.Free {
 		extra = f.Classes & features.Control
 	}
@@ -161,17 +163,44 @@ func (r *Rule) Check(f features.Features) Verdict {
 const Plain = Groups(features.Lower | features.Upper | features.Digit | features.Space | features.Newline | features.Letter |
 	features.Dot | features.Dash | features.Underscore | features.Sentence)
 
+// codeSigns are what code is full of. Where people use most of them, they paste
+// code, and one more is nothing special.
+const (
+	codeSigns = features.Quote | features.Angle | features.Markup | features.Brace | features.Bracket | features.Backslash | features.Semicolon |
+		features.Pipe | features.Dollar | features.Percent | features.Equals | features.Hash | features.Sequence | features.Call
+	mostSigns = 8
+)
+
+// Unusual says what is unusual about a value.
+type Unusual struct {
+	Signs Groups // the signs nobody uses here; none if it is about the value as a whole
+	Hard  bool   // the rule wouldn't accept the value, once it is in force
+}
+
 // Doubts reports whether a value is unusual enough to ask the attack rules
 // about it. That goes for rules that aren't in force yet too: unusual and like
 // a known attack is enough together, where either alone isn't.
-func (r *Rule) Doubts(f features.Features) bool {
+func (r *Rule) Doubts(f features.Features) (Unusual, bool) {
+	var u Unusual
 	if r.Alone || !Stronger(r.Mode, Shadow) || f.Type == features.Empty || f.Type == features.Secret {
-		return false
+		return u, false
 	}
-	if v := r.Check(f); v.Risky || (v.Kind == "type" && f.Type == features.Text) {
-		return true
+	v := r.Check(f)
+	u.Hard = v.Risky && !v.Soft
+	if len(r.Types) > 0 {
+		return u, v.Risky || (v.Kind == "type" && f.Type == features.Text)
 	}
-	return len(r.Types) == 0 && r.Seen != 0 && Groups(f.Classes)&^(r.Seen|Plain) != 0
+	if r.Seen != 0 {
+		u.Signs = Groups(f.Classes) &^ (r.Seen | Plain)
+	}
+	if u.Hard {
+		u.Signs |= Groups(f.Classes) &^ (r.Allow | r.Soft | Plain)
+		return u, true
+	}
+	if bits.OnesCount64(uint64(features.Classes(r.Seen)&codeSigns)) >= mostSigns {
+		return u, false
+	}
+	return u, u.Signs != 0
 }
 
 func numeric(t features.Type) bool {

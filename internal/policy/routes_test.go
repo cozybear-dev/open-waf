@@ -214,3 +214,20 @@ func TestDoubtsFindTheRuleWhereverTheFieldIsSent(t *testing.T) {
 		}
 	}
 }
+
+// A new combination of steps in an address, with text where text is normal, is
+// a new page. It must not be held against the page that looks most like it.
+func TestTextInANewAddressIsNoMisfit(t *testing.T) {
+	block := func() *Rule { return &Rule{Mode: Block, Rev: 1} }
+	p := &Policy{Version: 1, Routes: map[string]*Route{
+		"GET /thumb/{token}/{text}/{int}": {Path: block()}, "GET /thumb/{token}/{int}/{token}": {Path: block()}, "GET /n/{int}/x": {Path: block()}}}
+	if err := p.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if route, ms := p.Check("GET", "/thumb/{token}/{text}/{token}", []Value{val("path", "1", "aGVsbG8gd29ybGQgdGhpcyBpcw=="), val("path", "2", "filters:max_bytes(150000):format(webp)"), val("path", "3", "20190614aGVsbG8gd29ybGQ")}, nil); route != "" || len(ms) != 0 {
+		t.Errorf("%q %s", route, show(ms))
+	}
+	if _, ms := p.Check("GET", "/n/{text}/x", []Value{val("path", "1", "1 or (1=1)")}, nil); len(ms) != 1 {
+		t.Errorf("an attack where only numbers go: %s", show(ms))
+	}
+}

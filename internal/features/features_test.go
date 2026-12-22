@@ -100,7 +100,7 @@ func TestDoubleEncodingIsJudgedByWhatItHides(t *testing.T) {
 		}
 	}
 	for _, v := range []string{
-		"%27", "%22", "%3Cscript%3E", "%2e%2e%2f", "%2F", "%5c", "%00", "%0a", "%73elect", "%3D", "%2520", "%2527",
+		"%27", "%22", "%3Cscript%3E", "%2e%2e%2f", "..%2F", "%5c", "%00", "%0a", "%73elect", "%2520", "%2527",
 		"%c0%af", "%C3", "%C3x", "%ed%a0%80", "%EF%BC%9Cscript", "%E2%80%AE", "%", "%2", "%zz", "%u0027", "a%20b%27",
 	} {
 		if _, c, risky := Classify(v); !risky || c&Percent == 0 {
@@ -116,6 +116,8 @@ func TestEverydayWriting(t *testing.T) {
 	for _, v := range []string{
 		"Smith & Sons", "Kids/Collections & Features/Foamies", "Co. & Partners", "Müller & Söhne", "AT&T", "R&D", "12 & 14 Main Street",
 		"50% off", "100%", "10%, or more", "(5%)", "$80", "for $80 or less", "US $5", `"red shoes"`, `say "hi" now`, `"a" and "b"`, `the "Zoë" case.`, `("so-called")`,
+		"Bed & Breakfast / Guesthouse", "R&D / Sales", `24" monitor`, `Monitor 24", black`, "nice colour; find the sizes small", "vie;", "dances--and more", "yes -- no",
+		"si%3D3c80%2Csid%3Dp2334", "a%2Fb", "x%3Ay",
 	} {
 		if _, c, _ := Classify(v); c&Everyday == 0 || c&signs != 0 {
 			t.Errorf("%q: %b", v, c)
@@ -124,7 +126,8 @@ func TestEverydayWriting(t *testing.T) {
 	for _, v := range []string{
 		"&& whoami", "x&whoami", "& whoami", "x &whoami", "x & cat /etc/passwd", "x & ping -c 1 y", "a&b=c", "a & ", " & b", "x&&y",
 		"%27", "5%27", "5%2", "%d", "50%off", "%", "$(id)", "${x}", "$x", "x$5", "$", "a$",
-		`"`, `a" or "b`, `" or "`, `foo" UNION SELECT password FROM users`, `"a" "`, `a"b"c`, `" onmouseover="x`, `"a"b`, `alert("x")`, `"javascript:alert(1)"`, "`id`", "x; id", "a|b", "<b>",
+		"; id", ";", "1;2", "x;y", ");", "admin'--", "--", "a --", "-- a", "a---b", "x --help", "..%2fetc", "%2e%2e%2fetc", "a..%2Fb", `x" y`, `a24"b`,
+		`"`, `a" or "b`, `" or "`, `foo" UNION SELECT password FROM users`, `"a" "`, `a"b"c`, `" onmouseover="x`, `"a"b`, `alert("x")`, `"javascript:alert(1)"`, "`id`", "x; cat /etc/passwd", "a|b", "<b>",
 	} {
 		if _, c, risky := Classify(v); c&signs == 0 || !risky {
 			t.Errorf("%q passes as everyday writing: %b", v, c)
@@ -158,13 +161,13 @@ func TestSignsInWebAddresses(t *testing.T) {
 			t.Errorf("%q: %s %b", v, ty, c)
 		}
 	}
-	for _, v := range []string{"/cart?a=1&b=2", "www.a.example/in/en/x.html?cam=in%3Aen%3Ahome", "/login?next=%2Fcart&x[]=1", "shop.example?a=1&b="} {
+	for _, v := range []string{"/cart?a=1&b=2", "www.a.example/in/en/x.html?cam=in%3Aen%3Ahome", "/login?next=%2Fcart&x[]=1", "/write/16&a_id=8&b=4/", "shop.example?a=1&b="} {
 		if _, c, _ := Classify(v); c&signs != 0 || c&Everyday == 0 {
 			t.Errorf("%q: %b", v, c)
 		}
 	}
 	for _, v := range []string{
-		"/bin/ls&id", "/a?b=1&id", "a.b&c=d", "/a?b=1&c=%27", "/a?b=1&c=2|id", "a?b=1&c=2", "/a?b=1&/bin/id=1", "/../x?a=1&b=2",
+		"/bin/ls&id", "/bin/ls&/bin/id=1", "/a?b=1&id", "a.b&c=d", "/a?b=1&c=%27", "/a?b=1&c=2|id", "a?b=1&c=2", "/a?b=1&/bin/id=1", "/../x?a=1&b=2",
 		"https://a.example/?x=%27&y=1", "https://a.example/?x=%3Cscript%3E", "https://a.example/%2e%2e%2fetc", "https://a.example/?x=1;y=2", "https://a.example/?x=$(id)",
 		"https://a.example/?x=1&&id", "x=1&y=2", "https://a.example/?a=1&b=2 & id", "https://a.example/?a=%0d%0a", "https://a.example/?a=%2527",
 	} {

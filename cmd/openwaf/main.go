@@ -163,6 +163,8 @@ func describe(reason string) string {
 		return "changed the decoy cookie"
 	case reason == "second-opinion":
 		return "sent something unusual for that field, which the attack rules recognised"
+	case reason == "too-unusual":
+		return "sent more unusual text than openwaf looks through"
 	case reason == "backstop":
 		return "matched known attack patterns"
 	case reason == "baseline":

@@ -60,6 +60,8 @@ type digestHead struct {
 	// How many askers for a missing address are noted; 0 in files from when
 	// there could be five and no word of any others.
 	Askers int `json:"askers,omitempty"`
+	// Which groups of characters were told apart; 0 is from before Markup and Call.
+	Signs int `json:"signs,omitempty"`
 }
 
 type client struct {
@@ -75,7 +77,8 @@ type client struct {
 	Decoys  []string `json:"d,omitempty"`
 
 	// The kinds of risky value it was refused for. Trying one after another is
-	// what attackers do.
+	// what attackers do. Second opinions don't count, or a regular who is misjudged
+	// three times would no longer be heard.
 	Tried []features.Classes `json:"r,omitempty"`
 }
 
@@ -120,7 +123,7 @@ type miss struct {
 }
 
 func newDigest(start time.Time) *digest {
-	return &digest{digestHead: digestHead{start, map[string][]time.Time{}, maxAskers}, Routes: map[string]*route{}, Lost: map[string][]int{}, byKey: map[string]int{}, added: map[string]int{}}
+	return &digest{digestHead: digestHead{start, map[string][]time.Time{}, maxAskers, 1}, Routes: map[string]*route{}, Lost: map[string][]int{}, byKey: map[string]int{}, added: map[string]int{}}
 }
 
 func (d *digest) client(e *events.Event) int {
@@ -176,12 +179,15 @@ func (d *digest) add(e *events.Event, shape string) {
 		d.Routes[name] = r
 	}
 	for _, m := range e.Mis {
+		if m.Kind == "attack" && e.Foreign {
+			continue // says nothing about what the visitor sends
+		}
 		key := fmt.Sprintf("%s#%d", m.Rule, m.Rev)
 		what := miss{ci, m.Kind, m.Risky, m.Soft, m.Mode, ok, e.Action == "baseline", e.T, culprit(e, m.Rule), len(e.Rules) == 0 && (e.Action == "pass" || e.Checked)}
 		if list := r.Misses[key]; d.room(len(list), func(i int) int { return list[i].C }, ci) {
 			r.Misses[key] = append(r.Misses[key], what)
 		}
-		if what.Blocked && m.Risky && !m.Soft && m.Kind != "pattern" && !slices.Contains(c.Tried, what.F.Classes) && len(c.Tried) < 5 {
+		if what.Blocked && m.Risky && !m.Soft && m.Kind != "pattern" && m.Kind != "attack" && !slices.Contains(c.Tried, what.F.Classes) && len(c.Tried) < 5 {
 			c.Tried = append(c.Tried, what.F.Classes)
 		}
 	}
@@ -483,7 +489,7 @@ func (s *Store) load(at time.Time) *digest {
 		return d
 	}
 	d := newDigest(at)
-	d.Askers = 0 // unless the file says so
+	d.Askers, d.Signs = 0, 0 // unless the file says so
 	if err := s.read(at, 4, &d.digestHead, &d.Clients, &d.Routes, &d.Lost); err != nil {
 		d = newDigest(at)
 	}

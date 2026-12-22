@@ -25,7 +25,7 @@ Results and downloads go to `~/.cache/openwaf-lab`. If the traffic part is stopp
 
 **Time.** openwaf's proxy and tuner are the real ones, but on a clock that the lab controls. Twelve days pass in minutes.
 
-**Recorded traffic.** openappsec recorded what browsers sent to hundreds of real websites, for [comparing firewalls](https://github.com/openappsec/waf-comparison-project) (Apache 2.0). The lab takes each website that got at least 100 different requests and holds back 30% of those. A hundred regular visitors and some newcomers repeat the rest for nine days. Then they start sending the ones held back, which openwaf has never seen. Only the requests were recorded, so a stand-in answers "fine" to everything.
+**Recorded traffic.** openappsec recorded what browsers sent to hundreds of real websites, for [comparing firewalls](https://github.com/openappsec/waf-comparison-project) (Apache 2.0). The lab takes each website that got at least 100 different requests and holds back 30% of those. Sixty regular visitors and some newcomers repeat the rest for nine days. Then they start sending the ones held back, which openwaf has never seen. Only the requests were recorded, so a stand-in answers "fine" to everything.
 
 **Real apps.** WordPress, MediaWiki, Gitea, Juice Shop and DVWA. Visitors behave like browsers: they load a page's files, follow its links, and fill in its real forms, hidden fields included. They read, search, sign in, comment, write articles, paste code into issues and fill baskets. What they type comes from elsewhere: names and addresses in dozens of languages from [Faker](https://github.com/joke2k/faker), prose from public domain books of [Project Gutenberg](https://www.gutenberg.org), and code from Go's own library.
 
@@ -37,7 +37,7 @@ Results and downloads go to `~/.cache/openwaf-lab`. If the traffic part is stopp
 
 ## What it doesn't show
 
-- The websites' traffic was recorded by a few people. Here a hundred visitors repeat it, so there is less variety than in real life.
+- The websites' traffic was recorded by a few people. Here some sixty visitors repeat it, so there is less variety than in real life.
 - The visitors of the apps follow a script. Real people do stranger things.
 - The attack collection is public, and mostly of the kind that the OWASP rules were written for. That flatters those rules, and attackers write new ones.
 

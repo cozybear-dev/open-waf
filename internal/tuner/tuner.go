@@ -170,6 +170,7 @@ func (t *Tuner) build() *policy.Policy {
 		}
 		name, field := split(key)
 		rule := l.Rule
+		rule.Alone = t.now().Before(l.Alone)
 		if l.Next != nil {
 			next := l.Next.Rule
 			rule.Next = &next
@@ -298,6 +299,12 @@ func (t *Tuner) Accept(id string) error {
 		return fmt.Errorf("nothing is waiting under %q", id)
 	}
 	if l := t.st.Rules[h.Rule]; l != nil {
+		if h.Opinion {
+			l.Alone = t.now().AddDate(10, 0, 0)
+			t.note(h.Rule, "no longer asking the attack rules", "accepted by the operator")
+			delete(t.st.Held, id)
+			return t.publish()
+		}
 		if h.Next != nil {
 			t.settle(h.Proposal, "in force", "accepted by the operator")
 			was := l.Rule
@@ -306,6 +313,7 @@ func (t *Tuner) Accept(id string) error {
 			l.Was = &Undoable{Rule: was, Proposal: h.Proposal, Accepted: true}
 		} else if len(h.Values) > 0 {
 			t.accept(h.Rule, l, h.Values, "accepted by the operator")
+			l.Alone = t.now().AddDate(10, 0, 0) // or the attack rules might refuse it after all
 		} else {
 			t.goEasy(h.Rule, l, t.now(), ban, "as the operator asked")
 		}
@@ -356,7 +364,7 @@ func (t *Tuner) Rollback(version int) error {
 		}
 		r.Rev = l.Rule.Rev + 1
 		r.Next = nil
-		*l = Life{Rule: r, Since: t.now(), Hold: until, Pinned: l.Pinned, Tries: l.Tries}
+		*l = Life{Rule: r, Since: t.now(), Hold: until, Pinned: l.Pinned, Tries: l.Tries, Alone: l.Alone}
 	}
 	for key, r := range old {
 		if t.st.Rules[key] == nil {

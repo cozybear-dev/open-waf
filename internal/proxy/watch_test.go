@@ -107,3 +107,33 @@ func TestWatchModePassesTheAnswerOnUntouched(t *testing.T) {
 		t.Errorf("%d %v %q", w.Code, w.Result().Cookies(), w.Body)
 	}
 }
+
+// Someone who would have been blocked never noticed, and kept going. That must
+// not catch up with them on the day openwaf starts to protect.
+func TestFromWatchingToProtecting(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	start := func(mode string) *Proxy {
+		p, _ := setup(t, shop, quiet, func(c *config.Config) { c.Mode, c.DataDir = mode, dir })
+		return p
+	}
+	p := start("watch")
+	enforce(t, p, policy.Block, 1)
+	for range 20 {
+		do(p, "GET", "/search?page=1%20or%201=1", attacker, "")
+	}
+	if s := stageOf(p, attacker); s < 4 {
+		t.Fatalf("setup: stage %d", s)
+	}
+	p.Close()
+	for i := range 2 {
+		p = start("protect")
+		if w := do(p, "GET", "/", attacker, ""); (w.Code == 200) != (i == 0) {
+			t.Errorf("start %d: got %d", i, w.Code)
+		}
+		for range 20 { // from now on it is for real
+			do(p, "GET", "/search?page=1%20or%201=1", attacker, "")
+		}
+		p.Close()
+	}
+}

@@ -258,6 +258,10 @@ func cookieValues(r *http.Request, name string) (out []string) {
 	return out
 }
 
+// Foreign reports whether a request may have been sent by someone else's
+// website, without the visitor meaning to.
+func Foreign(r *http.Request) bool { return !deliberate(r) }
+
 // deliberate is false for requests another website can make a visitor's
 // browser send, so nobody can get someone else blocked. Browsers say so in
 // Sec-Fetch headers, but only to HTTPS sites; elsewhere we go by what an image

@@ -639,6 +639,9 @@ func (t *Tuner) isBait(path string) bool {
 func (t *Tuner) advise() {
 	for _, id := range sortedKeys(t.st.Held) {
 		h := t.st.Held[id]
+		if h.Opinion {
+			continue // the attack rules have given theirs
+		}
 		_, field := split(h.Rule)
 		if _, name, ok := strings.Cut(field, ":"); ok {
 			h.Advice, h.AdviceWhy = opinion(names.Guess(name), h)

@@ -219,12 +219,13 @@ func (n *node) find(segs []string, at int, value func(int) features.Features) (h
 		return nil, false
 	}
 	f := value(at)
+	texts := n.kids["{text}"] != nil // text is normal here, so this may be a new page
 	for _, slot := range []string{anySegment, "{int}", "{uuid}", "{token}"} {
 		bad := f.Risky && f.Classes&features.Risky&^(features.Apostrophe|features.Everyday) != 0 // a page may be called O'Brien
 		if slot != anySegment {
 			// Where only numbers or IDs go, a word may be a new page, but anything
 			// else has no place in an address.
-			if bad = f.Risky || misplaced(f); !bad {
+			if bad = f.Risky || (misplaced(f) && !texts); !bad {
 				break
 			}
 		}
@@ -494,6 +495,7 @@ type Doubt struct {
 	Rule string
 	Rev  int
 	At   int // its place among the values
+	Unusual
 }
 
 // Doubts lists the values of a request that are unusual enough to ask the
@@ -515,8 +517,8 @@ func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (
 		key := v.Loc + ":" + v.Name
 		if c != nil {
 			if r := c.route.Fields[key]; r != nil {
-				if r.Doubts(v.F) {
-					out = append(out, Doubt{c.name + "|" + key, r.Rev, i})
+				if u, yes := r.Doubts(v.F); yes {
+					out = append(out, Doubt{c.name + "|" + key, r.Rev, i, u})
 				}
 				continue
 			}
@@ -525,8 +527,19 @@ func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (
 			continue
 		}
 		refs, _ := n.rulesFor(c, v)
-		if len(refs) > 0 && !slices.ContainsFunc(refs, func(r ref) bool { return !r.rule.Doubts(v.F) }) {
-			out = append(out, Doubt{refs[0].key, refs[0].rule.Rev, i})
+		var first *Doubt
+		for _, r := range refs {
+			u, yes := r.rule.Doubts(v.F)
+			if !yes {
+				first = nil
+				break
+			}
+			if first == nil {
+				first = &Doubt{r.key, r.rule.Rev, i, u}
+			}
+		}
+		if first != nil {
+			out = append(out, *first)
 		}
 	}
 	return out

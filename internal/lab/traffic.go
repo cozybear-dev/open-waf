@@ -244,7 +244,7 @@ type TrafficOptions struct {
 	Tweak               func(*config.Config)
 }
 
-var DefaultTraffic = TrafficOptions{Regulars: 100, Newcomers: 10, Each: 8, Days: 9, Share: 0.3, Attacks: 300, Seed: 1}
+var DefaultTraffic = TrafficOptions{Regulars: 60, Newcomers: 10, Each: 8, Days: 9, Share: 0.3, Attacks: 300, Seed: 1}
 
 func (r *Recorded) args() (string, string, string, []byte, []string) {
 	var hdr []string

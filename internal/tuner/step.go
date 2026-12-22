@@ -306,6 +306,9 @@ func (t *Tuner) collapse(paths []string) {
 			if l.Since.After(other.Since) {
 				other.Since = l.Since
 			}
+			if l.Alone.After(other.Alone) {
+				other.Alone = l.Alone
+			}
 			continue
 		}
 		l.Rule.Rev++
@@ -368,11 +371,11 @@ func (t *Tuner) learn(w *learn.Window, now time.Time) {
 				t.st.Rules[key].Support = e.All.Clients()
 				continue
 			}
+			l.Rule.Seen = r.Seen // no part of what the rule accepts, so nothing to announce or to try out
 			if t.handsOff(l, now) {
 				continue
 			}
 			next, risky := merge(l.Rule, *r)
-			l.Rule.Seen |= r.Seen // nothing to announce, or to try out first
 			switch {
 			case same(next, l.Rule), l.Tight: // made stricter on purpose
 			case !risky:
@@ -423,7 +426,7 @@ func (t *Tuner) start(key string, r policy.Rule, now time.Time, why string) {
 func merge(old, add policy.Rule) (policy.Rule, bool) {
 	next := old
 	if len(old.Types) > 0 && len(add.Types) == 0 {
-		add.Mode, add.Rev, add.Lenient, add.Alone = old.Mode, old.Rev, old.Lenient, old.Alone
+		add.Mode, add.Rev, add.Lenient = old.Mode, old.Rev, old.Lenient
 		return add, true // turned out to be text
 	}
 	if len(add.Types) > 0 {
@@ -448,7 +451,7 @@ func merge(old, add policy.Rule) (policy.Rule, bool) {
 	if next.Free {
 		next.Allow, next.Soft = 0, 0
 	}
-	gain := (next.Allow | next.Soft) &^ (old.Allow | old.Soft)
+	gain := (next.Allow | next.Soft) &^ (old.Allow | old.Soft | policy.Groups(features.Everyday)) // which is tolerated anyway
 	return next, (next.Free && !old.Free) || gain&policy.Groups(policy.Code) != 0
 }
 
@@ -496,11 +499,14 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 	for _, key := range sortedKeys(t.st.Rules) {
 		l := t.st.Rules[key]
 		route, field := split(key)
-		if l.Born == 0 || t.handsOff(l, now) || field == "params" || field == "path" {
+		if l.Born == 0 || field == "params" || field == "path" {
 			continue
 		}
 		res := w.Result(key, l.Rule.Rev, l.Born)
 		res.Misses = t.opinions(key, l, w, res.Misses, now)
+		if t.handsOff(l, now) {
+			continue
+		}
 		if !l.Trial.IsZero() && !now.Before(l.Trial) {
 			t.endTrial(w, key, l, res, now)
 			continue
@@ -569,28 +575,47 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 }
 
 // opinions deals with requests refused on a second opinion, and returns the
-// other mismatches. Two regulars in different networks, or several newcomers,
-// are enough to do without it for a while. That costs little: whatever the rule
-// itself refuses stays refused.
+// other mismatches. If regulars in several networks are refused, or a crowd of
+// newcomers, openwaf does without it for a while: whatever the rule itself
+// refuses stays refused. If it is only one or two regulars, the operator is
+// asked, since they could also be attackers who have waited for this.
+//
+// This goes for pinned rules too, as it doesn't change what they accept.
 func (t *Tuner) opinions(key string, l *Life, w *learn.Window, misses []learn.Miss, now time.Time) (rest []learn.Miss) {
-	if l.Rule.Alone && now.Sub(l.Alone) >= lasts {
-		l.Rule.Alone = false
-		t.note(key, "asking the attack rules again", "a month has passed")
-	}
 	var c crowd
+	times := 0
 	for _, m := range misses {
 		if m.Kind != "attack" {
 			rest = append(rest, m)
-		} else if m.Blocked && w.Real(m.Person) && m.T.After(l.Alone) {
+		} else if m.Blocked && w.Real(m.Person) && m.T.After(l.Alone) && m.T.After(l.Quiet) {
 			c.add(m)
+			if m.Est {
+				times++
+			}
 		}
 	}
-	if !l.Rule.Alone && (c.EstablishedNets() >= 2 || c.Some()) {
-		l.Rule.Alone, l.Alone = true, now
+	id := heldID(key + opinionQuestion)
+	switch {
+	case now.Before(l.Alone):
+	case c.EstablishedNets() >= 3 || (c.Clients() >= 10 && c.Nets() >= 8):
+		l.Alone = now.Add(lasts)
+		delete(t.st.Held, id)
 		t.note(key, "no longer asking the attack rules for a month", fmt.Sprintf("they misjudged %d visitors in %d networks", c.Clients(), c.Nets()))
+	case times >= 2:
+		h := t.st.Held[id]
+		if h == nil {
+			h = &Held{ID: id, Rule: key, Opinion: true, Since: now}
+			t.st.Held[id] = h
+			t.note(key, "waiting for you", "the attack rules object to what a regular visitor sends")
+		}
+		h.Why = "a regular visitor was refused because the attack rules recognise an attack in what they send; accept if that is normal here"
+		h.Clients, h.Nets, h.Last = c.Clients(), c.Nets(), now
 	}
 	return rest
 }
+
+// opinionQuestion sets these questions apart from others about the same rule.
+const opinionQuestion = "#opinion"
 
 // insisted accepts what a regular visitor keeps sending although it is refused,
 // if it can do no harm at all: a single word or another kind of number, say
