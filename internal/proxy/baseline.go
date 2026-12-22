@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"openwaf/internal/clients"
-	"openwaf/internal/decoy"
 	"openwaf/internal/policy"
 	"openwaf/internal/request"
 )
@@ -62,7 +61,7 @@ func (p *Proxy) judge(c *call, r *http.Request, in *request.Parsed, d *clients.D
 	case block:
 		ev.Points = 2
 	}
-	if d.Established && (!risky || decoy.Foreign(r)) { // another website may have made their browser send it
+	if d.Established && (!risky || p.framed(c, r)) { // another website may have made their browser send it
 		ev.Cap = 1
 	}
 	p.tracker.Charge(c.id, ev, c.now)

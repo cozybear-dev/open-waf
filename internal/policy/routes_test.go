@@ -224,10 +224,51 @@ func TestTextInANewAddressIsNoMisfit(t *testing.T) {
 	if err := p.prepare(); err != nil {
 		t.Fatal(err)
 	}
-	if route, ms := p.Check("GET", "/thumb/{token}/{text}/{token}", []Value{val("path", "1", "aGVsbG8gd29ybGQgdGhpcyBpcw=="), val("path", "2", "filters:max_bytes(150000):format(webp)"), val("path", "3", "20190614aGVsbG8gd29ybGQ")}, nil); route != "" || len(ms) != 0 {
+	thumb := []Value{val("path", "1", "aGVsbG8gd29ybGQgdGhpcyBpcw=="), val("path", "2", "filters:max_bytes(150000):format(webp)"), val("path", "3", "20190614aGVsbG8gd29ybGQ")}
+	if route, ms := p.Check("GET", "/thumb/{token}/{text}/{token}", thumb, nil); len(ms) != 0 {
 		t.Errorf("%q %s", route, show(ms))
+	}
+	if d := p.Doubts("GET", "/thumb/{token}/{text}/{token}", thumb); len(d) != 1 || d[0].At != 1 || d[0].Rule != "GET /thumb/{token}/{int}/{token}|path" {
+		t.Errorf("a second opinion about %+v", d)
 	}
 	if _, ms := p.Check("GET", "/n/{text}/x", []Value{val("path", "1", "1 or (1=1)")}, nil); len(ms) != 1 {
 		t.Errorf("an attack where only numbers go: %s", show(ms))
+	}
+}
+
+// An attack in an address isn't refused for looking like O'Brien, but it does get
+// a second opinion, in whatever way the address is written.
+func TestDoubtsAboutAddresses(t *testing.T) {
+	block := func() *Rule { return &Rule{Mode: Block, Rev: 2} }
+	p := &Policy{Version: 1, Collapse: []string{"/brand/*"}, Routes: map[string]*Route{
+		"GET /brand/{any}": {Path: block()}, "GET /items/{int}/edit": {Path: block(), Fields: map[string]*Rule{"query:page": number(Block)}}, "GET /items/{text}": {Path: block()},
+		"GET /tags/{text}": {Path: block(), Fields: map[string]*Rule{"path:1": {Mode: Block, Rev: 2, Allow: ^Groups(features.Risky), Seen: Plain, MaxLen: 90}}}}}
+	if err := p.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	const sql = "x' or 1=1 or 'a'='a"
+	for _, c := range []struct {
+		shape, name, value string
+		others             []Place
+		want               string
+	}{
+		{"/brand/{text}", "1", sql, nil, "GET /brand/{any}|path 0"},
+		{"/brand/{text}", "1", "L'Oreal", nil, "GET /brand/{any}|path 0"},
+		{"/brand/acme", "", "", nil, ""},
+		{"/items/{text}/edit", "1", "1 or 1=1", nil, "GET /items/{int}/edit|path 0"},
+		{"/tags/{text}", "1", sql, nil, "GET /tags/{text}|path:1 0"},
+		{"//tags/{text}", "2", sql, []Place{{"/x", nil}, {"/tags/{text}", []Value{val("path", "1", sql)}}}, "GET /tags/{text}|path:1 2"},
+	} {
+		_, ms := p.Check("GET", c.shape, []Value{val("path", c.name, c.value), val("query", "page", "1 union")}, nil, c.others...)
+		if blocks := strings.Contains(show(ms), "query:page type block"); blocks != strings.Contains(c.shape, "/edit") {
+			t.Errorf("%s: %s", c.shape, show(ms))
+		}
+		got := ""
+		for _, d := range p.Doubts("GET", c.shape, []Value{val("path", c.name, c.value)}, c.others...) {
+			got += fmt.Sprintf("%s %d", d.Rule, d.Place)
+		}
+		if got != c.want {
+			t.Errorf("%s %s: %q, want %q", c.shape, c.value, got, c.want)
+		}
 	}
 }

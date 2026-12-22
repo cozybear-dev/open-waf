@@ -46,6 +46,7 @@ const (
 // Checker judges a request by known attacks.
 type Checker interface {
 	Check(r *http.Request, in *request.Parsed, addr string, skip func(rule int) bool) backstop.Result
+	Judge(values []string, skip func(rule int) bool) []backstop.Result // for each of them
 }
 
 type Proxy struct {
@@ -66,6 +67,7 @@ type Proxy struct {
 
 	aside   chan struct{} // slots for backstop checks nobody is waiting for
 	pending atomic.Int64  // work to finish before saving
+	turns   turns
 
 	inspecting atomic.Int64 // bytes of bodies held in memory
 	holdMu     sync.Mutex
@@ -185,6 +187,10 @@ type noRules struct{}
 
 func (noRules) Check(*http.Request, *request.Parsed, string, func(int) bool) backstop.Result {
 	return backstop.Result{}
+}
+
+func (noRules) Judge(values []string, _ func(int) bool) []backstop.Result {
+	return make([]backstop.Result, len(values))
 }
 
 func (p *Proxy) statePath() string     { return filepath.Join(p.cfg.DataDir, "clients.json") }

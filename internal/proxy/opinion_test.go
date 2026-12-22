@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -170,37 +171,136 @@ func TestSecondOpinionsAreCheap(t *testing.T) {
 	}
 }
 
+// regular makes someone established, and returns their cookie.
+func regular(p *Proxy, c *clock, addr string) string {
+	cookie := strings.Split(do(p, "GET", "/", addr, "", "Accept", "text/html").Header().Get("Set-Cookie"), ";")[0]
+	for range 30 {
+		do(p, "GET", "/", addr, "", "Cookie", cookie)
+	}
+	c.advance(26 * time.Hour)
+	return cookie
+}
+
 // Another website can make a visitor's browser ask for anything. The request is
-// refused all the same, but the visitor isn't to blame.
+// refused all the same, but the visitor isn't to blame. Browsers leave out our
+// cookie then, so with it the header is a lie.
 func TestSecondOpinionAboutARequestFromAnotherSite(t *testing.T) {
+	t.Parallel()
+	bad := "/search?page=" + url.QueryEscape("1 UNION SELECT password FROM users")
+	for _, lie := range []bool{false, true} {
+		p, c := setup(t, shop)
+		suggest(t, p, policy.Score, 0)
+		cookie := regular(p, c, visitor)
+		hdr := []string{"Sec-Fetch-Site", "cross-site", "Sec-Fetch-Dest", "image"}
+		if lie {
+			hdr = append(hdr, "Cookie", cookie)
+		}
+		for range 8 {
+			if w := do(p, "GET", bad, visitor, "", hdr...); w.Code != 403 {
+				t.Fatalf("got %d", w.Code)
+			}
+		}
+		if w := do(p, "GET", "/", visitor, "", "Cookie", cookie); w.Code != 200 {
+			t.Errorf("made up %t: an ordinary page gets %d", lie, w.Code)
+		}
+		worst := 0
+		for _, e := range logged(t, p) {
+			if e.Action == "baseline" && !e.Foreign {
+				t.Errorf("%+v", e)
+			}
+			worst = max(worst, e.After)
+		}
+		if want := map[bool]int{false: 1, true: 3}[lie]; worst != want {
+			t.Errorf("made up %t: ended at stage %d, want %d", lie, worst, want)
+		}
+	}
+}
+
+// A regular who saves a big form with something unusual in every field.
+func TestABigFormIsNoReasonToKeepARegularOut(t *testing.T) {
 	t.Parallel()
 	p, c := setup(t, shop)
 	suggest(t, p, policy.Score, 0)
-	regular := strings.Split(do(p, "GET", "/", visitor, "", "Accept", "text/html").Header().Get("Set-Cookie"), ";")[0]
-	for range 30 {
-		do(p, "GET", "/", visitor, "", "Cookie", regular)
+	cookie := regular(p, c, visitor)
+	body := strings.Repeat("text="+url.QueryEscape("Screw M5 (steel), galvanised, box of 200 {new}")+"&", 120)
+	for i := range 20 {
+		if w := do(p, "POST", "/comments", visitor, body, "Content-Type", "application/x-www-form-urlencoded", "Cookie", cookie); w.Code != 200 {
+			t.Fatalf("save %d got %d", i, w.Code)
+		}
+		c.advance(time.Minute)
 	}
-	c.advance(26 * time.Hour)
-	bad := "/search?page=" + url.QueryEscape("1 UNION SELECT password FROM users")
-	for range 5 {
-		if w := do(p, "GET", bad, visitor, "", "Cookie", regular, "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Dest", "image"); w.Code != 403 {
-			t.Fatalf("got %d", w.Code)
+}
+
+func TestTheNameOfAFieldIsNotJudged(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, shop)
+	pol := policy.Default()
+	pol.Version = 9
+	fields := map[string]*policy.Rule{}
+	names := []string{"$filter", "$orderby", "filters.title.$eq", "price.$gte", "document.domain", "window.location"}
+	for _, n := range names {
+		fields["query:"+n] = &policy.Rule{Mode: policy.Score, Rev: 1, Free: true, Seen: policy.Plain, MaxLen: 100}
+	}
+	pol.Routes = map[string]*policy.Route{"GET /search": {Fields: fields}}
+	b, _ := json.Marshal(pol)
+	os.WriteFile(p.policyPath(), b, 0o600)
+	if err := p.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range names {
+		if w := do(p, "GET", "/search?"+url.QueryEscape(n)+"="+url.QueryEscape("Rock {live}"), fmt.Sprintf("198.51.100.%d", i+1), ""); w.Code != 200 {
+			t.Errorf("%s got %d", n, w.Code)
 		}
 	}
-	if w := do(p, "GET", "/", visitor, "", "Cookie", regular); w.Code != 200 {
-		t.Errorf("afterwards the visitor gets %d", w.Code)
+}
+
+func TestOneAddressCannotKeepOthersWaiting(t *testing.T) {
+	p, _ := setup(t, shop)
+	suggest(t, p, policy.Score, 0)
+	send := func(addr, text string) time.Duration {
+		began := time.Now()
+		do(p, "POST", "/comments", addr, "text="+url.QueryEscape(text), "Content-Type", "application/x-www-form-urlencoded")
+		return time.Since(began)
 	}
-	n := 0
-	for _, e := range logged(t, p) {
-		if e.Action == "baseline" {
-			n++
-			if !e.Foreign || !e.Est || e.After > 1 {
-				t.Errorf("%+v", e)
-			}
+	var wg sync.WaitGroup
+	for range 60 {
+		wg.Go(func() { send("198.51.100.7", strings.Repeat("a (b) {c} or so, ", 230)) })
+	}
+	time.Sleep(20 * time.Millisecond)
+	slowest := time.Duration(0)
+	for i := range 5 {
+		slowest = max(slowest, send(fmt.Sprintf("192.0.2.%d", i+1), "fine (thanks)"))
+	}
+	wg.Wait()
+	if slowest > time.Second {
+		t.Errorf("someone else waited %v", slowest)
+	}
+	if len(p.turns.at) != 0 {
+		t.Errorf("%d addresses left behind", len(p.turns.at))
+	}
+}
+
+func TestNothingIsHiddenByPadding(t *testing.T) {
+	t.Parallel()
+	pad := strings.Repeat(" ", 1500)
+	for name, c := range map[string]struct {
+		page, text string
+		seen       features.Classes
+	}{
+		"spaces before":           {page: "1" + pad + "union select password from users"},
+		"a tag stretched out":     {text: "<a" + strings.Repeat(" x ", 60) + "href=javascript:alert(1)" + strings.Repeat(" y ", 60) + ">", seen: features.Colon | features.Equals | features.Paren | features.Call},
+		"tabs and newlines":       {text: strings.Repeat("\n\t ", 600) + "<script>alert(1)</script>" + strings.Repeat("\n\t ", 600)},
+		"another way of spelling": {page: "' or 1=1 or 'a'='a"},
+	} {
+		p, _ := setup(t, shop)
+		suggest(t, p, policy.Score, c.seen)
+		w := do(p, "GET", "//./search?page="+url.QueryEscape(c.page), "198.51.100.1", "")
+		if c.text != "" {
+			w = do(p, "POST", "/comments", "198.51.100.1", "text="+url.QueryEscape(c.text), "Content-Type", "application/x-www-form-urlencoded")
 		}
-	}
-	if n != 5 {
-		t.Errorf("%d refusals logged", n)
+		if w.Code != 403 {
+			t.Errorf("%s got %d", name, w.Code)
+		}
 	}
 }
 
@@ -209,7 +309,7 @@ func TestAttackRulesThatMisjudgeProse(t *testing.T) {
 	t.Parallel()
 	p, _ := setup(t, shop)
 	suggest(t, p, policy.Score, 0)
-	for i, v := range []string{"They came late (again); make haste next time", "After a time she heard {a little} pattering", "(76)/068-3810", "Nice colour: find the sizes (a bit) small"} {
+	for i, v := range []string{"They came late (again); make haste next time", "Nice colour; find the sizes a bit small", "After a time she heard {a little} pattering", "(76)/068-3810", "Nice colour: find the sizes (a bit) small"} {
 		if w := do(p, "POST", "/comments", fmt.Sprintf("198.51.100.%d", i+1), "text="+url.QueryEscape(v), "Content-Type", "application/x-www-form-urlencoded"); w.Code != 200 {
 			t.Errorf("%q got %d", v, w.Code)
 		}

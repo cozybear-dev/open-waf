@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -158,6 +159,36 @@ func (b *Backstop) Check(r *http.Request, in *request.Parsed, addr string, skip 
 		res.Points += Points(m.Rule().Severity())
 	}
 	return res
+}
+
+// Judge runs the rules over loose values and answers for each of them. The values
+// are looked at whole, so the caller decides how much that is.
+func (b *Backstop) Judge(values []string, skip func(rule int) bool) []Result {
+	out := make([]Result, len(values))
+	tx := b.waf.NewTransaction()
+	defer tx.Close()
+	tx.ProcessConnection("192.0.2.1", 0, "", 0)
+	tx.ProcessURI("/", "POST", "HTTP/1.1")
+	tx.ProcessRequestHeaders()
+	for i, v := range values {
+		tx.AddPostRequestArgument("v"+strconv.Itoa(i), v)
+	}
+	tx.ProcessRequestBody()
+	for _, m := range tx.MatchedRules() {
+		id := m.Rule().ID()
+		if id < firstRule || id > lastRule || m.Message() == "" || (skip != nil && skip(id)) {
+			continue
+		}
+		for _, d := range m.MatchedDatas() {
+			n, err := strconv.Atoi(strings.TrimPrefix(strings.ToLower(d.Key()), "v"))
+			if err != nil || n < 0 || n >= len(out) || slices.Contains(out[n].Rules, id) {
+				continue
+			}
+			out[n].Rules = append(out[n].Rules, id)
+			out[n].Points += Points(m.Rule().Severity())
+		}
+	}
+	return out
 }
 
 // simple types can't hold an attack.

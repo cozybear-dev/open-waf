@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -170,3 +171,21 @@ func BenchmarkComment1KB(b *testing.B) {
 	bench(b, form("text", strings.Repeat("It's an ordinary comment, really. ", 30)))
 }
 func BenchmarkWorstCase(b *testing.B) { bench(b, form("text", strings.Repeat("'<;", 300_000))) }
+
+func TestJudgeAnswersForEachValue(t *testing.T) {
+	values := []string{"fine (thanks)", "<script>alert(1)</script>", "Smith & Sons", "1 UNION SELECT password FROM users WHERE id=1", "../../../../etc/passwd", ""}
+	got := shared().Judge(values, nil)
+	for i, bad := range []bool{false, true, false, true, true, false} {
+		if (got[i].Points >= 5) != bad {
+			t.Errorf("%q: %+v", values[i], got[i])
+		}
+		// Company must not matter.
+		if alone := shared().Judge(values[i:i+1], nil)[0]; !slices.Equal(alone.Rules, got[i].Rules) || alone.Points != got[i].Points {
+			t.Errorf("%q: alone %+v, among others %+v", values[i], alone, got[i])
+		}
+	}
+	first := got[1].Rules[0]
+	if again := shared().Judge(values, func(rule int) bool { return rule == first })[1]; slices.Contains(again.Rules, first) || again.Points >= got[1].Points {
+		t.Errorf("skipped rule %d still counts: %+v", first, again)
+	}
+}

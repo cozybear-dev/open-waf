@@ -201,41 +201,65 @@ func (c Collapser) segments(shape string) []string {
 	return segs
 }
 
+// fit is how well an address suits a page.
+type fit int
+
+const (
+	fits     fit = iota
+	doubtful     // a second opinion will tell
+	misfits
+)
+
 // find walks to the route a request belongs to. A segment that can't be a name
 // or ID, where one belongs, still leads to that route, as a misfit.
-func (n *node) find(segs []string, at int, value func(int) features.Features) (hit *node, misfit bool) {
+func (n *node) find(segs []string, at int, value func(int) features.Features) (hit *node, how fit) {
 	if at == len(segs) {
 		if len(n.routes) == 0 {
-			return nil, false
+			return nil, fits
 		}
-		return n, false
+		return n, fits
 	}
 	if k := n.kids[segs[at]]; k != nil {
-		if hit, misfit = k.find(segs, at+1, value); hit != nil {
-			return hit, misfit
+		if hit, how = k.find(segs, at+1, value); hit != nil {
+			return hit, how
 		}
 	}
 	if segs[at] != "{text}" {
-		return nil, false
+		return nil, fits
 	}
 	f := value(at)
-	texts := n.kids["{text}"] != nil // text is normal here, so this may be a new page
+	hard := f.Risky && f.Classes&features.Risky&^(features.Apostrophe|features.Everyday) != 0 // a page may be called O'Brien
+	texts := n.kids["{text}"] != nil                                                          // text is normal here, so this may be a new page
 	for _, slot := range []string{anySegment, "{int}", "{uuid}", "{token}"} {
-		bad := f.Risky && f.Classes&features.Risky&^(features.Apostrophe|features.Everyday) != 0 // a page may be called O'Brien
-		if slot != anySegment {
+		here := fits
+		switch {
+		case hard:
+			here = misfits
+		case slot == anySegment:
+			if oddName(f) {
+				here = doubtful
+			}
+		case !f.Risky && !misplaced(f):
 			// Where only numbers or IDs go, a word may be a new page, but anything
 			// else has no place in an address.
-			if bad = f.Risky || (misplaced(f) && !texts); !bad {
-				break
-			}
+			return nil, fits
+		case texts:
+			here = doubtful
+		default:
+			here = misfits
 		}
 		if k := n.kids[slot]; k != nil {
-			if hit, misfit = k.find(segs, at+1, value); hit != nil {
-				return hit, misfit || bad
+			if hit, how = k.find(segs, at+1, value); hit != nil {
+				return hit, max(how, here)
 			}
 		}
 	}
-	return nil, false
+	return nil, fits
+}
+
+// oddName reports whether a name in an address has signs that attacks need too.
+func oddName(f features.Features) bool {
+	return f.Risky || (f.Type == features.Text && f.Classes&symbols != 0)
 }
 
 // misplaced is suspicious for addresses, where words with spaces may simply be
@@ -248,12 +272,19 @@ func misplaced(f features.Features) bool {
 // unreadable lists the oddities that keep a body from being checked.
 var unreadable = []string{"oversize", "encoded_body", "bad_json", "bad_form", "bad_multipart", "unread_stream", "unparsed_body", "dup_type", "type_mismatch"}
 
+// found is the page a request belongs to.
+type found struct {
+	*node
+	how   fit
+	vars  []Value // the variable parts of the reading of the address that fits
+	place int     // which reading that is: 0 as it was sent, or n for others[n-1]
+}
+
 // lookup finds the page a request belongs to, trying the address as it is and
-// then the other things it may mean. vars are the variable parts of the reading
-// that fits.
-func (p *Policy) lookup(shape string, fields []Value, others []Place) (n *node, misfit bool, vars []Value) {
+// then the other things it may mean.
+func (p *Policy) lookup(shape string, fields []Value, others []Place) (out found) {
 	if p.root == nil || len(p.Routes) == 0 {
-		return nil, false, nil
+		return out
 	}
 	in := func(vars []Value) func(int) features.Features {
 		return func(i int) (f features.Features) {
@@ -266,34 +297,34 @@ func (p *Policy) lookup(shape string, fields []Value, others []Place) (n *node, 
 			return f
 		}
 	}
-	if n, misfit = p.root.find(p.collapse.segments(shape), 0, in(fields)); n != nil {
-		return n, misfit, fields
+	if n, how := p.root.find(p.collapse.segments(shape), 0, in(fields)); n != nil {
+		return found{n, how, fields, 0}
 	}
-	for _, o := range others {
+	for i, o := range others {
 		segs := p.looseCollapse.segments(o.Shape)
 		if o.Shape == "/" {
 			segs = nil
 		}
-		if n, misfit = p.loose.find(segs, 0, in(o.Vars)); n != nil {
-			return n, misfit, o.Vars
+		if n, how := p.loose.find(segs, 0, in(o.Vars)); n != nil {
+			return found{n, how, o.Vars, i + 1}
 		}
 	}
-	return nil, false, nil
+	return out
 }
 
 // BlocksBody reports whether a page has rules in force about its body, so that
 // it can't be let through unread.
 func (p *Policy) BlocksBody(method, shape string, fields []Value, others ...Place) bool {
-	n, _, _ := p.lookup(shape, fields, others)
-	return n != nil && n.routes[method] != nil && n.routes[method].body == Block
+	n := p.lookup(shape, fields, others)
+	return n.node != nil && n.routes[method] != nil && n.routes[method].body == Block
 }
 
 // Check compares a request with what is normal. It returns the route the
 // request belongs to, or "" if that isn't known, and every mismatch. others are
 // further readings of the address, used if the first leads nowhere.
 func (p *Policy) Check(method, shape string, fields []Value, flags []string, others ...Place) (string, []Mismatch) {
-	n, misfit, vars := p.lookup(shape, fields, others)
-	if n == nil {
+	n := p.lookup(shape, fields, others)
+	if n.node == nil {
 		return "", nil
 	}
 	if method == "HEAD" {
@@ -340,7 +371,7 @@ func (p *Policy) Check(method, shape string, fields []Value, flags []string, oth
 			}
 		}
 	}
-	if misfit {
+	if n.how == misfits {
 		owner := c
 		if owner == nil {
 			owner = n.first()
@@ -350,7 +381,7 @@ func (p *Policy) Check(method, shape string, fields []Value, flags []string, oth
 		}
 	}
 	if c != nil {
-		for _, v := range vars {
+		for _, v := range n.vars {
 			if r := c.route.Fields["path:"+v.Name]; v.Loc == "path" && r != nil {
 				check(c.name+"|path:"+v.Name, r, v.F)
 			}
@@ -369,7 +400,7 @@ func (p *Policy) Check(method, shape string, fields []Value, flags []string, oth
 		}
 		// The same field sent another way is held to the same rule, since many
 		// apps read it from wherever it turns up and however it is written.
-		if m, lenient, found := elsewhere(n, c, v); found {
+		if m, lenient, found := elsewhere(n.node, c, v); found {
 			if m.Kind != "" {
 				add(m, lenient)
 			}
@@ -402,8 +433,8 @@ func (p *Policy) Odd(method, shape string, fields []Value, flags []string, other
 	if len(flags) == 0 {
 		return false
 	}
-	n, _, _ := p.lookup(shape, fields, others)
-	if n == nil || n.routes[method] == nil {
+	n := p.lookup(shape, fields, others)
+	if n.node == nil || n.routes[method] == nil {
 		return true
 	}
 	return slices.ContainsFunc(flags, func(f string) bool { return !slices.Contains(n.routes[method].route.Flags, f) })
@@ -492,9 +523,10 @@ func (n *node) rulesFor(own *compiled, v Value) (refs []ref, inside bool) {
 
 // Doubt is a value worth a second opinion.
 type Doubt struct {
-	Rule string
-	Rev  int
-	At   int // its place among the values
+	Rule  string
+	Rev   int
+	Place int // the reading of the address it is from: 0 as sent, or n for others[n-1]
+	At    int // its place among the values there
 	Unusual
 }
 
@@ -502,29 +534,42 @@ type Doubt struct {
 // attack rules about. Fields without a rule aren't: there is no telling what is
 // usual, and links add new ones all the time.
 func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (out []Doubt) {
-	n, _, _ := p.lookup(shape, fields, others)
-	if n == nil {
+	n := p.lookup(shape, fields, others)
+	if n.node == nil {
 		return nil
 	}
 	if method == "HEAD" {
 		method = "GET"
 	}
 	c := n.routes[method]
+	owner := c
+	if owner == nil {
+		owner = n.first()
+	}
+	for i, v := range n.vars {
+		if v.Loc != "path" {
+			continue
+		}
+		if r := owner.route.Fields["path:"+v.Name]; r != nil {
+			if u, yes := r.Doubts(v.F); yes {
+				out = append(out, Doubt{owner.name + "|path:" + v.Name, r.Rev, n.place, i, u})
+			}
+		} else if r := owner.route.Path; r != nil && !r.Alone && Stronger(r.Mode, Shadow) && oddName(v.F) {
+			out = append(out, Doubt{owner.name + "|path", r.Rev, n.place, i, Unusual{Signs: Groups(v.F.Classes) &^ Plain, Compares: v.F.Classes&features.Equals != 0}})
+		}
+	}
 	for i, v := range fields {
-		if v.Loc == "file" {
+		if v.Loc == "file" || v.Loc == "path" {
 			continue
 		}
 		key := v.Loc + ":" + v.Name
 		if c != nil {
 			if r := c.route.Fields[key]; r != nil {
 				if u, yes := r.Doubts(v.F); yes {
-					out = append(out, Doubt{c.name + "|" + key, r.Rev, i, u})
+					out = append(out, Doubt{c.name + "|" + key, r.Rev, 0, i, u})
 				}
 				continue
 			}
-		}
-		if v.Loc == "path" {
-			continue
 		}
 		refs, _ := n.rulesFor(c, v)
 		var first *Doubt
@@ -535,7 +580,7 @@ func (p *Policy) Doubts(method, shape string, fields []Value, others ...Place) (
 				break
 			}
 			if first == nil {
-				first = &Doubt{r.key, r.rule.Rev, i, u}
+				first = &Doubt{r.key, r.rule.Rev, 0, i, u}
 			}
 		}
 		if first != nil {

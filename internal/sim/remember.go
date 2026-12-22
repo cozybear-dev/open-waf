@@ -19,7 +19,7 @@ func (w *World) Remember() {
 }
 
 func remember(c proxy.Checker) *remembering {
-	return &remembering{Checker: c, seen: map[string]backstop.Result{}}
+	return &remembering{Checker: c, seen: map[string]backstop.Result{}, judged: map[string][]backstop.Result{}}
 }
 
 // remembering keeps the verdicts of the attack rules. They only depend on the
@@ -30,6 +30,8 @@ type remembering struct {
 	proxy.Checker
 	mu   sync.Mutex
 	seen map[string]backstop.Result
+
+	judged map[string][]backstop.Result
 }
 
 func (m *remembering) Check(r *http.Request, in *request.Parsed, addr string, skip func(int) bool) backstop.Result {
@@ -61,6 +63,28 @@ func (m *remembering) Check(r *http.Request, in *request.Parsed, addr string, sk
 	if !skipped {
 		m.mu.Lock()
 		m.seen[key] = res
+		m.mu.Unlock()
+	}
+	return res
+}
+
+func (m *remembering) Judge(values []string, skip func(int) bool) []backstop.Result {
+	key := "\x00" + strings.Join(values, "\x00")
+	m.mu.Lock()
+	res, ok := m.judged[key]
+	m.mu.Unlock()
+	if ok && !slices.ContainsFunc(res, func(r backstop.Result) bool { return slices.ContainsFunc(r.Rules, skip) }) {
+		return res
+	}
+	skipped := false
+	res = m.Checker.Judge(values, func(id int) bool {
+		no := skip(id)
+		skipped = skipped || no
+		return no
+	})
+	if !skipped {
+		m.mu.Lock()
+		m.judged[key] = res
 		m.mu.Unlock()
 	}
 	return res

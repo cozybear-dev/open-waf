@@ -175,6 +175,10 @@ const (
 type Unusual struct {
 	Signs Groups // the signs nobody uses here; none if it is about the value as a whole
 	Hard  bool   // the rule wouldn't accept the value, once it is in force
+
+	// It has a comparison in it, next to a quote or another sign that lets code
+	// in, as in x' or 1=1.
+	Compares bool
 }
 
 // Doubts reports whether a value is unusual enough to ask the attack rules
@@ -187,6 +191,7 @@ func (r *Rule) Doubts(f features.Features) (Unusual, bool) {
 	}
 	v := r.Check(f)
 	u.Hard = v.Risky && !v.Soft
+	u.Compares = f.Classes&features.Equals != 0 && f.Classes&(features.Apostrophe|features.Everyday|features.Quote|features.Sequence|features.Hash) != 0
 	if len(r.Types) > 0 {
 		return u, v.Risky || (v.Kind == "type" && f.Type == features.Text)
 	}
@@ -196,6 +201,9 @@ func (r *Rule) Doubts(f features.Features) (Unusual, bool) {
 	if u.Hard {
 		u.Signs |= Groups(f.Classes) &^ (r.Allow | r.Soft | Plain)
 		return u, true
+	}
+	if !r.Free { // people write these everywhere, and attacks on short fields need little else
+		u.Signs |= Groups(f.Classes) & Groups(features.Apostrophe|features.Everyday)
 	}
 	if bits.OnesCount64(uint64(features.Classes(r.Seen)&codeSigns)) >= mostSigns {
 		return u, false

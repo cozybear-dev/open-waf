@@ -575,7 +575,7 @@ func TestWebSocket(t *testing.T) {
 	}
 }
 
-type broken struct{}
+type broken struct{ noRules }
 
 func (broken) Check(*http.Request, *request.Parsed, string, func(int) bool) backstop.Result {
 	panic("boom")
@@ -596,7 +596,10 @@ func TestInternalError(t *testing.T) {
 }
 
 // held is a Checker that answers only when told to.
-type held struct{ release chan struct{} }
+type held struct {
+	noRules
+	release chan struct{}
+}
 
 func (h held) Check(*http.Request, *request.Parsed, string, func(int) bool) backstop.Result {
 	<-h.release
@@ -606,7 +609,7 @@ func (h held) Check(*http.Request, *request.Parsed, string, func(int) bool) back
 func TestOrdinaryVisitorsDontWaitForTheBackstop(t *testing.T) {
 	t.Parallel()
 	p, _ := setup(t, shop, func(c *config.Config) { c.Backstop.Mode = "score" })
-	h := held{make(chan struct{})}
+	h := held{release: make(chan struct{})}
 	p.backstop = h
 	answered := make(chan int, 1)
 	go func() { answered <- do(p, "GET", "/", visitor, "").Code }()
@@ -758,7 +761,7 @@ func benchInspect(b *testing.B, c Checker) {
 	}
 }
 
-type none struct{}
+type none struct{ noRules }
 
 func (none) Check(*http.Request, *request.Parsed, string, func(int) bool) backstop.Result {
 	return backstop.Result{}
