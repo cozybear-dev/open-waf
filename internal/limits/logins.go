@@ -23,12 +23,11 @@ const (
 	maxPages    = 200
 	maxTries    = 48 // remembered per visitor
 	maxUnderway = 40 // different ones a visitor can have under way at once
-	afterFail   = 10 // the same for one who failed in the last hour
 
 	manyAccounts = 5  // failing for so many different ones is not forgetfulness
 	manyFailures = 10 // of one visitor for one account in an hour
 	underAttack  = 20 // failures by strangers, for one account in an hour or on one page in ten minutes
-	usedUp       = 2  // failures in a day after which a stranger no longer goes first
+	usedUp       = 2  // failures in a day after which someone no longer goes first
 	usedUpNet    = 10 // the same for everyone new in a network together
 	peakDays     = 14
 )
@@ -41,7 +40,6 @@ const (
 	Parallel = "signin:parallel" // too many at once from one visitor
 
 	Stuffing = "signin:stuffing" // trying one account after another
-	Hidden   = "signin:hidden"   // sent in a way that we can't read
 )
 
 // Try is one attempt to sign in.
@@ -51,6 +49,7 @@ type Try struct {
 	Regular   bool
 	Foreign   bool   // maybe sent by another website
 	Named     bool   // the address says that people sign in there
+	Unread    bool   // we couldn't read all of it, so it may not be a sign-in at all
 	Names     []Name // every field that may name the account
 	Password  uint64
 	Page      string
@@ -97,7 +96,7 @@ type visitor struct {
 	failed int // since the time below, for a day
 	since  int64
 	member bool // has signed in
-	last   int64
+	turns  bucket
 }
 
 type account struct {
@@ -161,13 +160,7 @@ func (l *Logins) Ask(t Try, now time.Time) string {
 	if t.Foreign && v.stuffing(at) {
 		return Again // whoever it is can't be blocked for it
 	}
-	if t.Regular && l.visitor(t.regulars(), at).guesses(t.accounts, at) >= 2*manyFailures {
-		if at-l.visitor(t.regulars(), at).last < 60 {
-			return Again
-		}
-	}
 	fails, underway, last, repeat, signedIn := 0, 0, int64(0), false, false
-	var failed [][]uint64
 	for i := range v.tries {
 		x := &v.tries[i]
 		if x.secret == t.secret {
@@ -175,10 +168,6 @@ func (l *Logins) Ask(t Try, now time.Time) string {
 			if x.made == Worked {
 				return ""
 			}
-		}
-		recent := x.failed() && at-x.at < seconds(hour)
-		if recent && !slices.ContainsFunc(failed, func(a []uint64) bool { return slices.Equal(a, x.accounts) }) {
-			failed = append(failed, x.accounts)
 		}
 		if x.made == Unknown && at-x.at < 120 {
 			underway++
@@ -191,15 +180,23 @@ func (l *Logins) Ask(t Try, now time.Time) string {
 			continue
 		}
 		last = max(last, x.at)
-		if recent {
+		if x.failed() && at-x.at < seconds(hour) {
 			fails++
 		}
 	}
 	if fails >= manyFailures && at-last < 60 {
 		return Again
 	}
-	if !repeat && (underway >= maxUnderway || (len(failed) > 2 && underway >= afterFail)) {
+	if !repeat && underway >= maxUnderway {
 		return Parallel
+	}
+	// Someone with a stock of old cookies has to take turns, and so has whoever
+	// else at that address keeps failing. Nobody else there notices.
+	if t.Regular && v.failedToday(at) >= usedUp {
+		all := l.visitor(t.regulars(), at)
+		if (all.stuffing(at) || all.guesses(t.accounts, at) >= 2*manyFailures) && !all.turns.take(now, 6) {
+			return Again
+		}
 	}
 	if !t.Regular && !signedIn {
 		if why := l.queue(t, v, p, now); why != "" {
@@ -224,16 +221,13 @@ func (l *Logins) queue(t Try, v *visitor, p *page, now time.Time) string {
 		mine := func(x try) bool { return x.failed() && (accounts == nil || x.shares(accounts)) }
 		return !slices.ContainsFunc(v.tries, mine) && !slices.ContainsFunc(net.tries, mine)
 	}
-	if at-net.since > seconds(day) {
-		net.failed = 0
-	}
 	for _, name := range t.accounts {
 		a := l.accounts[name]
 		if a == nil || !a.attacked(now) {
 			continue
 		}
 		perMinute, b := 1.0, &a.others
-		if net.failed < usedUpNet && clean(t.accounts) {
+		if net.failedToday(at) < usedUpNet && clean(t.accounts) {
 			perMinute, b = 6, &a.first
 		}
 		if !b.take(now, perMinute) {
@@ -244,7 +238,7 @@ func (l *Logins) queue(t Try, v *visitor, p *page, now time.Time) string {
 		return ""
 	}
 	perMinute, b := max(6, float64(p.normal)/5), &p.others
-	if v.failed < usedUp && net.failed < usedUpNet {
+	if v.failedToday(at) < usedUp && net.failedToday(at) < usedUpNet {
 		perMinute, b = max(30, 3*float64(p.normal)), &p.first
 	}
 	if !b.take(now, perMinute) {
@@ -271,7 +265,7 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 		p.asks = true
 		how = Denied
 	}
-	if how == Denied && !p.known {
+	if (how == Denied && !p.known) || (how == Worked && t.Unread) {
 		how = Unknown
 	}
 	i := slices.IndexFunc(v.tries, func(x try) bool { return x.secret == t.secret })
@@ -292,6 +286,7 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 	default:
 		v.add(try{t.accounts, t.secret, at, Denied, 0})
 	}
+	v.fail(at)
 	if t.Regular {
 		if v.member && len(p.shut) < 100 {
 			if p.shut == nil {
@@ -299,15 +294,8 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 			}
 			p.shut[t.Net] = at
 		}
-		// Old cookies are easy to keep a stock of, so all regulars at an address
-		// count together too.
-		all := l.visitor(t.regulars(), at)
-		all.add(try{t.accounts, t.secret, at, Denied, 0})
-		all.last = at
-		p.note(now)
-		return !p.broken(at, now) && (v.stuffing(at) || all.stuffing(at))
+		l.visitor(t.regulars(), at).add(try{t.accounts, t.secret, at, Denied, 0})
 	} else {
-		v.fail(at)
 		if t.Net != t.Who {
 			net := l.visitor(t.Net, at)
 			net.add(try{t.accounts, t.secret, at, Denied, 0})
@@ -319,7 +307,7 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 		}
 	}
 	p.note(now)
-	return !p.broken(at, now) && v.stuffing(at)
+	return v.stuffing(at) && !(v.member && p.broken(at, now))
 }
 
 func (l *Logins) worked(t Try, v *visitor, p *page, now time.Time) {
@@ -429,6 +417,13 @@ func (v *visitor) guesses(accounts []uint64, at int64) (n int) {
 	return n
 }
 
+func (v *visitor) failedToday(at int64) int {
+	if at-v.since > seconds(day) {
+		return 0
+	}
+	return v.failed
+}
+
 func (v *visitor) fail(at int64) {
 	if at-v.since > seconds(day) {
 		v.failed, v.since = 0, at
@@ -485,7 +480,8 @@ func (v *visitor) worked(t Try, at int64) bool {
 }
 
 // broken reports whether nobody can sign in any more, also those who always
-// could, in several places. Then the app is to blame, and nobody else.
+// could, in several places. Then the app is to blame, and not they. It is no
+// excuse for strangers, or attackers could make it seem so.
 func (p *page) broken(at int64, now time.Time) bool {
 	n := 0
 	for net, when := range p.shut {
@@ -502,7 +498,7 @@ func (p *page) broken(at int64, now time.Time) bool {
 // count, so it lasts as long as the attack.
 func (p *page) guarded(now time.Time) bool {
 	bad := p.fails.count(now, slot) + p.refused.count(now, slot)
-	return bad > max(underAttack, 3*float64(p.normal)) && bad > 2*p.good.count(now, slot) && !p.broken(now.Unix(), now)
+	return bad > max(underAttack, 3*float64(p.normal)) && bad > 2*p.good.count(now, slot)
 }
 
 // note keeps the busiest ten minutes of the day, and what is normal: the median

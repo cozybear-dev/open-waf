@@ -80,11 +80,7 @@ func New(cfg *config.Config, now func() time.Time) (*Tuner, error) {
 	t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return slices.Contains(t.policy.Decoys, d) })
 	t.st.NoTraps = slices.DeleteFunc(t.st.NoTraps, func(d string) bool { return !slices.Contains(t.policy.NoTraps, d) })
 	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return !hasPattern(t.policy, x.ID) })
-	if found {
-		t.editedLimits()
-	} else {
-		t.takeLimits(t.policy)
-	}
+	t.editedLimits()
 	t.base = t.own(t.policy)
 	// After a crash between writing the policy and writing the state.
 	published := t.policy.Rules()
@@ -235,7 +231,7 @@ func (t *Tuner) publish() error {
 		if err := errors.Join(writeJSON(t.historyPath(version), next), writeJSON(t.policyPath(), next)); err != nil {
 			return err
 		}
-		t.policy, t.st.Published = next, next.Items
+		t.policy = next
 		slog.Info("policy published", "version", version, "changes", len(t.changes))
 		os.Remove(t.historyPath(version - keepHistory))
 	}

@@ -60,6 +60,8 @@ type Proxy struct {
 	logins   *limits.Logins
 	items    *limits.Items
 	crawlers crawlers
+	hosts    hosts
+	partners partners
 	given    given
 	policy   *policy.Store
 	decoys   *decoy.Set
@@ -602,7 +604,11 @@ func (p *Proxy) respond(res *http.Response) error {
 	} else if res.StatusCode < 400 && c.id.Key != "" {
 		p.tracker.Success(c.id, c.now)
 	}
+	if c.ev.Est && !c.trusted && status < 400 {
+		p.hosts.add(res.Request.Host)
+	}
 	p.signedIn(c, res)
+	p.welcome(res)
 	if p.opened(c, res) {
 		if c.ev.Watched = p.cfg.Watching(); !c.ev.Watched {
 			p.holdUp(c, res)
@@ -642,21 +648,12 @@ func (p *Proxy) caught(c *call, what string, r *http.Request) {
 	id, now := c.id, c.now
 	ev := clients.Evidence{Kind: kind, Stage: 4, Mistake: decoy.Clicked(r) && c.trap == ""} // a trap is only for them
 	charge := func() { p.tracker.Charge(id, ev, now) }
-	if domains := decoy.CrawlerDomains(r.UserAgent()); domains != nil {
-		select {
-		case p.lookups <- struct{}{}:
-			p.pending.Add(1)
-			go func() {
-				defer func() { <-p.lookups; p.pending.Add(-1) }()
-				ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
-				defer stop()
-				if !decoy.VerifyCrawler(ctx, p.dns, id.IP.String(), domains) {
-					charge()
-				}
-			}()
-			return
-		default:
+	if domains := decoy.CrawlerDomains(r.UserAgent()); domains != nil && p.lookUp(func() {
+		if !p.verify(id, domains, now) {
+			charge()
 		}
+	}) {
+		return
 	}
 	charge()
 	c.ev.After = p.tracker.Decide(id, now).Stage

@@ -3,6 +3,7 @@
 package request
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
@@ -186,10 +187,18 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 		return
 	}
 	if enc := strings.ToLower(strings.Join(r.Header.Values("Content-Encoding"), ",")); enc != "" && enc != "identity" {
-		if plain, whole, ok := unpack(enc, buf, limit); ok {
+		plain, whole := unpack(enc, buf, limit)
+		switch {
+		case plain == nil: // read it as it is, as an app does that ignores the header
+			p.flag("encoded_body")
+		case int64(len(plain)) > limit:
+			p.flag("oversize")
+			buf, cut = plain[:limit], true
+		default:
+			if !whole && !cut {
+				p.flag("encoded_body")
+			}
 			buf, cut = plain, cut || !whole
-		} else {
-			p.flag("encoded_body") // and read it as it is, as an app does that ignores the header
 		}
 	}
 	switch {
@@ -220,29 +229,44 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 	}
 }
 
-// unpack reads a compressed body as many apps do without being asked. It stops at
-// the limit, whatever the body would grow to.
-func unpack(enc string, b []byte, limit int64) (out []byte, whole, ok bool) {
+// unpack reads a compressed body as many apps do without being asked. It stops
+// just after the limit, whatever the body would grow to. whole is false if the
+// body is damaged or cut short.
+func unpack(enc string, b []byte, limit int64) (out []byte, whole bool) {
+	in := bufio.NewReader(bytes.NewReader(b))
 	var z io.Reader
-	var err error
 	switch enc {
 	case "gzip", "x-gzip":
-		z, err = gzip.NewReader(bytes.NewReader(b))
+		gz, err := gzip.NewReader(in)
+		if err != nil {
+			return nil, false
+		}
+		// There may be several in a row, and most apps don't mind what comes
+		// after the last one.
+		for {
+			gz.Multistream(false)
+			part, err := io.ReadAll(io.LimitReader(gz, limit+1-int64(len(out))))
+			out = append(out, part...)
+			if err != nil || int64(len(out)) > limit {
+				return out, false
+			}
+			if gz.Reset(in) != nil {
+				return append([]byte{}, out...), true
+			}
+		}
 	case "deflate":
-		if z, err = zlib.NewReader(bytes.NewReader(b)); err != nil { // some leave out the wrapping
-			z, err = flate.NewReader(bytes.NewReader(b)), nil
+		var err error
+		if z, err = zlib.NewReader(in); err != nil { // some leave out the wrapping
+			z = flate.NewReader(bytes.NewReader(b))
 		}
 	default:
-		return nil, false, false
+		return nil, false
 	}
-	if err != nil {
-		return nil, false, false
+	out, err := io.ReadAll(io.LimitReader(z, limit+1))
+	if len(out) == 0 && err != nil {
+		return nil, false
 	}
-	out, err = io.ReadAll(io.LimitReader(z, limit+1))
-	if int64(len(out)) > limit {
-		return out[:limit], false, true
-	}
-	return out, err == nil, len(out) > 0
+	return out, err == nil
 }
 
 var reBoundary = regexp.MustCompile(`(?i)boundary="?([^";,\s]{1,200})`)

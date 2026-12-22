@@ -343,6 +343,16 @@ func TestLimitsAfterARestartAtABadMoment(t *testing.T) {
 	if l := s.tuner.st.Items[orders]; l.Fixed || l.Max != leastItems {
 		t.Errorf("%+v\n%s", l, s.log())
 	}
+	before, _ := os.ReadFile(s.tuner.statePath()) // killed before it could write this again
+	s.tuner.st.Items["/new/{int}"] = &limit{Items: policy.Items{Max: 60}}
+	if err := s.tuner.publish(); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(s.tuner.statePath(), before, 0o600)
+	s.restart()
+	if l := s.tuner.st.Items["/new/{int}"]; l == nil || l.Fixed || l.Max != 60 {
+		t.Errorf("after a crash: %+v", l)
+	}
 	os.WriteFile(s.tuner.statePath(), []byte("{broken"), 0o600)
 	s.restart()
 	if l := s.tuner.st.Items[orders]; l == nil || l.Fixed || l.Max != leastItems {

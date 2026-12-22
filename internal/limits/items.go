@@ -2,6 +2,7 @@ package limits
 
 import (
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +30,9 @@ const (
 
 	// RegularShare is how much further regulars may go than others.
 	RegularShare = 4
+
+	// Elsewhere goes before an address for what another website may have sent.
+	Elsewhere = "x|"
 
 	// Paused is how much further everyone may go while a limit is paused.
 	Paused = 10
@@ -378,7 +382,7 @@ func Over(l policy.Items, v Visitor, c Count) (over bool, upTo int) {
 	if v.Regular {
 		room = c.People * l.Max
 	}
-	if c.All > max(most+room, l.Own[v.Addr]) {
+	if c.All > max(most+room, l.Own[strings.TrimPrefix(v.Addr, Elsewhere)]) {
 		if c.People >= 10 {
 			upTo = min(upTo, 2)
 		}

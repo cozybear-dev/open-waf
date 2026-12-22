@@ -188,6 +188,27 @@ func (s *Set) fetch(ctx context.Context, p string) (page, error) {
 	return describe(res, body, p), nil
 }
 
+// WelcomesAnyone reports whether the app lets any website read an address from
+// the browser, by asking for one that can't exist.
+func (s *Set) WelcomesAnyone(ctx context.Context, host, at string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", s.upstream.JoinPath(at).String(), nil)
+	if err != nil {
+		return false, err
+	}
+	var b [8]byte
+	rand.Read(b[:])
+	origin := "https://" + hex.EncodeToString(b[:]) + ".invalid"
+	req.Host = host
+	req.Header.Set("User-Agent", "openwaf-probe")
+	req.Header.Set("Origin", origin)
+	res, err := s.client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	res.Body.Close()
+	return res.Header.Get("Access-Control-Allow-Origin") == origin, nil
+}
+
 func describe(res *http.Response, body []byte, at string) page {
 	// Pages often repeat the address they were asked for.
 	forget := strings.NewReplacer(at, "", url.QueryEscape(at), "", url.PathEscape(at), "")

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -56,16 +57,24 @@ func (t *Tuner) limits() map[string]policy.Items {
 
 func equal(a, b policy.Items) bool { return a.Max == b.Max && maps.Equal(a.Own, b.Own) }
 
-// editedLimits takes over what the operator has changed in the policy file.
+// editedLimits takes over what the operator has changed in the policy file, which
+// is what differs from the copy in the history.
 func (t *Tuner) editedLimits() {
-	for page := range t.st.Published {
+	ours := t.policy.Items
+	s := policy.NewStore(t.historyPath(t.policy.Version))
+	if _, err := os.Stat(t.historyPath(t.policy.Version)); err == nil && s.Reload() == nil {
+		ours = s.Current().Items
+	}
+	for page := range ours {
 		if _, ok := t.policy.Items[page]; !ok {
 			t.dropLimit(page)
 		}
 	}
 	for page, x := range t.policy.Items {
-		if was, ok := t.st.Published[page]; !ok || !equal(was, x) {
+		if was, ok := ours[page]; !ok || !equal(was, x) {
 			t.setLimit(page, &limit{Items: x, Fixed: true})
+		} else if t.st.Items[page] == nil { // our memory is behind, or gone
+			t.setLimit(page, &limit{Items: x})
 		}
 	}
 }

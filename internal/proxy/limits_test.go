@@ -91,6 +91,7 @@ func signInApp(w http.ResponseWriter, r *http.Request) {
 		h.Set("Content-Type", "text/html")
 		io.WriteString(w, "Added. "+loginPage)
 	default:
+		h.Set("Content-Type", "text/html")
 		io.WriteString(w, "ok")
 	}
 }
@@ -882,6 +883,204 @@ func TestOrdersAskedForByAnotherWebsite(t *testing.T) {
 		do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "empty")
 		c.advance(3 * time.Second)
 	}
+	if s := stageOf(p, visitor); s != 0 {
+		t.Errorf("stage %d", s)
+	}
+}
+
+// On many sites one script does everything, uploads and signing in alike.
+func TestUploadsWherePeopleSignIn(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("title") == "Upload" {
+			io.Copy(io.Discard, r.Body)
+			return
+		}
+		r.URL.Path = "/login"
+		signInApp(w, r)
+	}, quiet, func(c *config.Config) { c.MaxInspectBytes = 64 << 10 })
+	inUse(p, c, "/index.php")
+	inUse(p, c, "/login")
+	big := "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.jpg\"\r\n\r\n" + strings.Repeat("a", 200<<10) + "\r\n--x--\r\n"
+	for n := range 30 {
+		for _, at := range []string{"/index.php?title=Upload", "/login?title=Upload"} {
+			if code := do(p, "POST", at, visitor, big, "Content-Type", "multipart/form-data; boundary=x").Code; code != 200 {
+				t.Fatalf("upload %d to %s: %d", n, at, code)
+			}
+		}
+	}
+	reached := 0
+	for n := range 60 { // but nobody hides a guess that way
+		body := fmt.Sprintf("x=%s&user=victim%d&password=x", strings.Repeat("a", 100<<10), n)
+		if code := do(p, "POST", "/login", attacker, body, "Content-Type", "application/x-www-form-urlencoded").Code; code == 302 {
+			reached++
+		}
+		c.advance(time.Second)
+	}
+	if reached > 12 {
+		t.Errorf("%d of 60 guesses behind a lot of text", reached)
+	}
+}
+
+// A page with hundreds of broken pictures costs nobody there the working ones.
+func TestBrokenPicturesNextToWorkingOnes(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/style.css" {
+			w.Header().Set("Content-Type", "text/css")
+			return
+		}
+		shopWithOrders(w, r)
+	})
+	jar := regular(p, c, visitor)
+	for n := range 400 {
+		do(p, "GET", fmt.Sprintf("/tiles/%d.png", n), visitor, "")
+	}
+	for name, hdr := range map[string][]string{"stranger": nil, "regular": {"Cookie", jar}} {
+		for _, at := range []string{"/style.css", "/photo/12", "/orders/11", "/"} {
+			if code := do(p, "GET", at, visitor, "", hdr...).Code; code != 200 {
+				t.Errorf("%s, %s: %d", name, at, code)
+			}
+		}
+	}
+}
+
+func TestPicturesTheBrowserHasAlready(t *testing.T) {
+	t.Parallel()
+	p, _ := limited(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		shopWithOrders(w, r)
+	})
+	pol := *p.policy.Current()
+	pol.Version, pol.Items = 2, map[string]policy.Items{policy.Other: {Max: 25}}
+	put(t, p, &pol)
+	for _, again := range []string{"", "x"} {
+		for n := range 60 {
+			if code := do(p, "GET", fmt.Sprint("/photo/", n), visitor, "", "Accept", "image/avif,*/*", "If-None-Match", again).Code; code == 429 {
+				t.Fatalf("picture %d: %d", n, code)
+			}
+		}
+	}
+}
+
+// The pages of some apps are on another domain than their data.
+func TestAppOnTwoDomains(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		allow func(origin string) string
+		blame bool
+	}{
+		"its own":  {func(string) string { return "https://shop-app.example" }, true},
+		"everyone": {func(o string) string { return o }, false}, // then any website could get its visitors blocked
+		"a star":   {func(string) string { return "*" }, false},
+	} {
+		p, k := limited(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", c.allow(r.Header.Get("Origin")))
+			shopWithOrders(w, r)
+		})
+		hdr := []string{"Origin", "https://shop-app.example", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty"}
+		do(p, "GET", "/orders/1", visitor, "", hdr...)
+		p.settle()
+		for n := range 200 {
+			do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", hdr...)
+			k.advance(time.Second)
+		}
+		if blamed := stageOf(p, visitor) > 0; blamed != c.blame {
+			t.Errorf("%s: counts against the visitor: %t", name, blamed)
+		}
+	}
+}
+
+func TestAppThatRedirectsToItsOwnName(t *testing.T) {
+	t.Parallel()
+	for _, to := range []string{"https://example.com/customer/login/", "login.php?msg=2", "//example.com/login"} {
+		for _, host := range []string{"example.com", "www.example.com", "example.com:443", "10.0.0.7"} {
+			p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				if r.Method != "POST" {
+					return
+				}
+				if r.PostFormValue("password") == "right" {
+					w.Header().Set("Location", "https://example.com/account")
+				} else {
+					w.Header().Set("Location", to)
+				}
+				w.WriteHeader(http.StatusFound)
+			}, quiet)
+			do(p, "GET", "/", visitor, "", "Cookie", regular(p, c, visitor)) // by whom we know the app's name
+			inUse(p, c, "/customer/login")
+			reached := 0
+			for n := range 60 {
+				r := httptest.NewRequest("POST", "/customer/login", strings.NewReader(fmt.Sprintf("user=victim%d&password=x", n)))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.Host, r.RemoteAddr = host, attacker+":1"
+				w := httptest.NewRecorder()
+				if p.ServeHTTP(w, r); w.Code == 302 {
+					reached++
+				}
+				c.advance(time.Second)
+			}
+			if reached > 12 {
+				t.Errorf("%s as %s: %d of 60", to, host, reached)
+			}
+		}
+	}
+}
+
+func TestAccountNamesInDisguise(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]func(n int) string{
+		"many spaces": func(n int) string {
+			return fmt.Sprintf("user=victim%d%s&password=x", n, strings.Repeat("+", 250))
+		},
+		"many times": func(n int) string {
+			return fmt.Sprintf("user=a&user=b&user=c&user=d&user=victim%d&password=x", n)
+		},
+	} {
+		p, c := setup(t, signInApp, quiet)
+		inUse(p, c, "/form")
+		reached := 0
+		for n := range 60 {
+			if do(p, "POST", "/form", attacker, body(n), "Content-Type", "application/x-www-form-urlencoded").Code == 200 {
+				reached++
+			}
+			c.advance(time.Second)
+		}
+		if reached > 12 {
+			t.Errorf("%s: %d of 60", name, reached)
+		}
+	}
+}
+
+// The page that asks again may be long before it does.
+func TestLongPageThatAsksAgain(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.PostFormValue("password") != "right" {
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, strings.Repeat("<p>x</p>", 100_000)+loginPage)
+			return
+		}
+		signInApp(w, r)
+	}, quiet)
+	inUse(p, c, "/login")
+	for n := range 14 {
+		login(p, "/login", attacker, fmt.Sprint("victim", n), "x")
+	}
+	if s := stageOf(p, attacker); s != 4 {
+		t.Errorf("stage %d", s)
+	}
+}
+
+func TestSearchEngineTakesBaitWhileDNSIsDown(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, shop, quiet)
+	p.dns = &shakyDNS{fakeDNS{visitor: "crawl-1.googlebot.com."}, 1}
+	do(p, "GET", "/.env", visitor, "", "User-Agent", "Mozilla/5.0 (compatible; Googlebot/2.1)")
+	p.Sync()
 	if s := stageOf(p, visitor); s != 0 {
 		t.Errorf("stage %d", s)
 	}

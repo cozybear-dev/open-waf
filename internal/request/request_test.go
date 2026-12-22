@@ -2,6 +2,7 @@ package request
 
 import (
 	"bytes"
+	"compress/gzip"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -213,5 +214,39 @@ func TestUnknownStreamIsNotBuffered(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Parse waited for a streaming body")
+	}
+}
+
+func TestCompressedBodies(t *testing.T) {
+	zip := func(s string) []byte {
+		var b bytes.Buffer
+		z := gzip.NewWriter(&b)
+		io.WriteString(z, s)
+		z.Close()
+		return b.Bytes()
+	}
+	const form = "user=ann&comment=' OR 1=1 --"
+	for name, c := range map[string]struct {
+		body   []byte
+		fields int
+		flag   string
+	}{
+		"plain":               {zip(form), 2, ""},
+		"something after it":  {append(zip(form), 0), 2, ""},
+		"two in a row":        {append(zip("user=ann&"), zip("comment=x")...), 2, ""},
+		"cut short":           {zip(form)[:30], 0, "encoded_body"},
+		"not compressed":      {[]byte(form), 2, "encoded_body"},
+		"grows over the edge": {zip(form + "&x=" + strings.Repeat("a", 5000)), 2, "oversize"},
+	} {
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(c.body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Content-Encoding", "gzip")
+		p := Parse(r, 4000)
+		if len(p.Fields) < c.fields || (c.flag != "") != (len(p.Ambiguities) > 0) || (c.flag != "" && !slices.Contains(p.Ambiguities, c.flag)) {
+			t.Errorf("%s: %d fields, %v", name, len(p.Fields), p.Ambiguities)
+		}
+		if b, _ := io.ReadAll(r.Body); !bytes.Equal(b, c.body) {
+			t.Errorf("%s: the app gets something else", name)
+		}
 	}
 }

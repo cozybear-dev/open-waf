@@ -252,31 +252,62 @@ func TestSignInIsBroken(t *testing.T) {
 	for n := range 30 {
 		regular(n, true)
 	}
+	b.signIn("office", "someone there", true, false)
 	b.wait(30 * time.Minute)
 	for n := range 300 { // nobody gets in, whoever they are
 		regular(n, false)
-		if why, s := b.signIn("office", fmt.Sprint("person", n), false, false); why != "" || s && n > 5 {
+		if why, s := b.signIn("office", fmt.Sprint("person", n), false, false); (why != "" && why != Crowded) || s {
 			t.Fatalf("%d: %q %t", n, why, s)
 		}
 		b.wait(time.Second)
+	}
+	// Once it works again, everyone is back in soon.
+	waited := 0
+	for n := range 60 {
+		regular(n, true)
+		if why, _ := b.signIn("office", fmt.Sprint("person", n), true, false); why != "" {
+			waited++
+		}
+		b.wait(10 * time.Second)
+	}
+	if waited > 10 {
+		t.Errorf("%d of 60 had to wait after that", waited)
 	}
 }
 
 // One regular who fails doesn't make the page broken, nor do several who never
 // signed in.
 func TestAttackersCantPretendItIsBroken(t *testing.T) {
-	b, caught := newBench(), 0
+	b, through := newBench(), 0
 	b.signIn("evil", "mine", true, true)
 	for n := range 60 {
 		t := Try{Who: "c_mine", Addr: "evil", Net: "n_evil", Regular: true, Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}
-		if b.Ask(t, b.now) == "" && b.Done(t, Denied, b.now) {
-			caught++
+		if b.Ask(t, b.now) == "" {
+			b.Done(t, Denied, b.now)
+			through++
 		}
 		b.signIn(fmt.Sprint("friend", n), fmt.Sprint("nobody", n), false, true)
 		b.wait(time.Second)
 	}
-	if caught < 40 {
-		t.Errorf("charged %d times", caught)
+	if through > 20 {
+		t.Errorf("%d of 60 got through", through)
+	}
+	// Strangers aren't excused, even when it does look broken.
+	b = newBench()
+	for n := range 3 {
+		b.signIn(fmt.Sprint("net", n), fmt.Sprint("own", n), true, true)
+	}
+	b.wait(30 * time.Minute)
+	caught := 0
+	for n := range 20 {
+		b.signIn(fmt.Sprint("net", n%3), fmt.Sprint("own", n%3), false, true)
+		if _, s := b.signIn("evil", fmt.Sprint("victim", n), false, false); s {
+			caught++
+		}
+		b.wait(time.Second)
+	}
+	if caught < 12 {
+		t.Errorf("a stranger is charged %d times", caught)
 	}
 }
 
@@ -620,28 +651,26 @@ func TestInventedFields(t *testing.T) {
 }
 
 func TestStockOfOldCookies(t *testing.T) {
-	b, through, caught := newBench(), 0, 0
+	b, through := newBench(), 0
 	try := func(n int, account uint64) {
 		x := Try{Who: fmt.Sprint("c_", n%90), Addr: "evil", Net: "n_evil", Regular: true, Names: mail(account), Password: uint64(n + 1), Page: "POST /login"}
 		if b.Ask(x, b.now) == "" {
 			through++
-			if b.Done(x, Denied, b.now) {
-				caught++
-			}
+			b.Done(x, Denied, b.now)
 		}
 		b.wait(time.Second)
 	}
-	for n := range 360 {
+	for n := range 1800 {
 		try(n, uint64(n+1))
 	}
-	if caught < 300 {
-		t.Errorf("%d of 360 accounts counted", caught)
+	if through > 2*90+31*6 { // two a day for each cookie, and then six a minute for all
+		t.Errorf("%d of 1800 accounts", through)
 	}
 	b, through = newBench(), 0
 	for n := range 810 {
 		try(n, 1)
 	}
-	if through > 40 {
+	if through > 2*90+15*6 {
 		t.Errorf("%d passwords for one account", through)
 	}
 }
@@ -728,5 +757,86 @@ func TestNamedForSigningIn(t *testing.T) {
 		if caught != want {
 			t.Errorf("named %t: charged %d times", named, caught)
 		}
+	}
+}
+
+// colleague is a regular at an office where someone with old cookies is at work.
+func colleague(b *bench, who string, account, password uint64, how Outcome) (string, bool) {
+	x := Try{Who: who, Addr: "office", Net: "n_office", Regular: true, Names: mail(account), Password: password, Page: "POST /login"}
+	if why := b.Ask(x, b.now); why != "" {
+		return why, false
+	}
+	return "", b.Done(x, how, b.now)
+}
+
+// What one person does isn't held against the others there.
+func TestColleaguesDontPayForEachOther(t *testing.T) {
+	b := newBench()
+	colleague(b, "c_teacher", 7, 7, Worked)
+	b.wait(2 * time.Hour)
+	for n := range 14 {
+		colleague(b, "c_evil", uint64(100+n), 1, Denied)
+	}
+	for n := range 2 {
+		if why, s := colleague(b, "c_new", 8, uint64(n+1), Denied); why != "" || s {
+			t.Errorf("typo %d: %q, charged %t", n, why, s)
+		}
+	}
+	for n := range 60 { // and now for the teacher's account
+		colleague(b, fmt.Sprint("c_evil", n%2), 7, uint64(1000+n), Denied)
+		if n%5 == 0 {
+			for _, who := range []string{"c_teacher", fmt.Sprint("c_phone", n)} {
+				if why, _ := colleague(b, who, 7, 7, Worked); why != "" {
+					t.Errorf("minute %d, %s: %s", n, who, why)
+				}
+			}
+		}
+		b.wait(20 * time.Second)
+	}
+}
+
+func TestSignInIsBrokenAtTheOnlyOffice(t *testing.T) {
+	b := newBench()
+	for n := range 36 { // twelve people, three tries each
+		if why, s := colleague(b, fmt.Sprint("c_", n%12), uint64(n%12+1), uint64(n+1), Denied); (why != "" && n < 24) || s { // the third time they may have to wait a little
+			t.Errorf("%d: %q, charged %t", n, why, s)
+		}
+		b.wait(5 * time.Second)
+	}
+}
+
+func TestExam(t *testing.T) {
+	b := newBench()
+	for n := range 4 {
+		b.signIn("school", fmt.Sprint("forgot", n), false, false)
+	}
+	for n := range 30 {
+		if why := b.Ask(Try{Who: "school", Addr: "school", Net: "n", Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}, b.now); why != "" {
+			t.Fatalf("pupil %d: %s", n, why)
+		}
+	}
+}
+
+// Something we can't read on a page where people also sign in is most likely an
+// upload.
+func TestUnread(t *testing.T) {
+	b, through := newBench(), 0
+	for n := range 100 {
+		x := Try{Who: "a", Addr: "a", Net: "n", Unread: true, Password: uint64(n + 1), Page: "POST /login"}
+		if why := b.Ask(x, b.now); why != "" {
+			t.Fatalf("upload %d: %s", n, why)
+		}
+		b.Done(x, Worked, b.now)
+	}
+	for n := range 100 {
+		x := Try{Who: "evil", Addr: "evil", Net: "n", Unread: true, Password: uint64(n + 1), Page: "POST /login"}
+		if b.Ask(x, b.now) == "" {
+			b.Done(x, Denied, b.now)
+			through++
+		}
+		b.wait(time.Second)
+	}
+	if through > 12 {
+		t.Errorf("%d of 100 guesses", through)
 	}
 }
