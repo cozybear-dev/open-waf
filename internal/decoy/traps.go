@@ -281,6 +281,7 @@ func (p *planter) pass(kind html.TokenType, raw []byte) {
 	case !p.begun && kind == html.DoctypeToken:
 		p.begun = true
 		raw = append(raw, p.comment...)
+	case !p.begun && kind == html.CommentToken: // a licence, for example
 	case !p.begun && len(bytes.TrimSpace(bytes.TrimPrefix(raw, bom))) > 0:
 		p.block = "" // a part of a page, or something else altogether
 		p.begun = true

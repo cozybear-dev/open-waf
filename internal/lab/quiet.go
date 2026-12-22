@@ -59,6 +59,9 @@ func (a *App) quiet(w *sim.World, humans []Human) (out Quiet) {
 	w.Advance(26 * time.Hour) // the attackers before these are forgotten
 	out.Passwords = twenty(0, func(p *Person, n int) bool {
 		res := a.SignIn(p, humans[n%len(humans)].Email, fmt.Sprintf("leaked-%d", n))
+		if res == nil && out.Error == "" {
+			out.Error = "no sign-in form "
+		}
 		return res != nil && !res.Refused()
 	})
 	w.Advance(26 * time.Hour)
@@ -70,7 +73,7 @@ func (a *App) quiet(w *sim.World, humans []Human) (out Quiet) {
 
 	reader := at(2, 0)
 	if m := reComment.FindSubmatch(reader.Open("/").Answer.Body); m == nil {
-		out.Error = "no comment in the page"
+		out.Error += "no comment in the page"
 	} else {
 		reader.Do("GET", string(m[1]), "", nil)
 		out.Source = reader.Do("GET", "/", "", nil).Refused()

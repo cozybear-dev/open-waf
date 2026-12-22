@@ -10,7 +10,7 @@ import (
 // MediaWiki is a wiki. Nearly everything people send is free text, and page
 // names are part of the address.
 var MediaWiki = &App{Name: "mediawiki", Upstream: "http://mediawiki", Host: "wiki.example", Setup: setupMediaWiki, Visit: visitMediaWiki,
-	SignIn:  signInBy("/index.php?title=Special:UserLogin", "userlogin", "wpName", "wpPassword", "wploginattempt"),
+	SignIn:  signInBy("/index.php?title=Special:UserLogin", "wpName", "wpName", "wpPassword", "wploginattempt"),
 	Record:  func(p *Person, n int) *Answer { return p.Do("GET", fmt.Sprintf("/index.php?oldid=%d", n), "", nil) },
 	Records: "old versions of pages, by number"}
 
@@ -101,9 +101,10 @@ func visitMediaWiki(p *Person, n int, rng *rand.Rand) {
 		return
 	}
 	if n >= 0 && n%2 == 0 && p.Memo["in"] == "" { // half of the regulars have an account
-		f := p.Open("/index.php?title=Special:UserLogin&returnto=" + escape(strings.ReplaceAll(title, " ", "_"))).Form("userlogin")
-		p.Submit(f, map[string]string{"wpName": fmt.Sprintf("User%d", n), "wpPassword": labPassword, "wpRemember": "1"}, "wploginattempt")
-		p.Memo["in"] = "yes"
+		f := p.Open("/index.php?title=Special:UserLogin&returnto=" + escape(strings.ReplaceAll(title, " ", "_"))).Form("wpName")
+		if in := p.Submit(f, map[string]string{"wpName": fmt.Sprintf("User%d", n), "wpPassword": labPassword, "wpRemember": "1"}, "wploginattempt"); in.Form("wpPassword") == nil && in.Answer.Status == 200 {
+			p.Memo["in"] = "yes"
+		}
 	}
 	target := strings.ReplaceAll(title, " ", "_")
 	switch rng.IntN(4) {

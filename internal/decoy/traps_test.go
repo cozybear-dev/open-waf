@@ -213,3 +213,14 @@ func TestTextIsNotHeldBack(t *testing.T) {
 		t.Errorf("%q", rest)
 	}
 }
+
+func TestCommentBeforeTheDoctype(t *testing.T) {
+	for in, want := range map[string]string{
+		"<!--\n (c) us -->\n\n<!doctype html>\n<body></body>": "<!--\n (c) us -->\n\n<!doctype html><!--c-->\n<body><a></body>",
+		"<!-- a part --><p>x</p></body>":                      "<!-- a part --><p>x</p></body>",
+	} {
+		if b, err := io.ReadAll(Plant(strings.NewReader(in), "<!--c-->", "<a>")); string(b) != want || err != nil {
+			t.Errorf("%q %v", b, err)
+		}
+	}
+}
