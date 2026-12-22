@@ -1,6 +1,6 @@
 # Step 3c: Watch Mode and Test Lab Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Find out how openwaf does on apps and traffic that weren't made for it, in a way anyone can repeat, and let owners try it on a real site without refusing anyone.
 
@@ -62,10 +62,21 @@ Those of the earlier steps, plus:
 
 ## Tasks
 
-- [ ] **1. Watch mode.** Tests: `TestWatchModeRefusesNobody` (bait, rule in force, too fast, decoy cookie: the app answers and gets the body whole), `TestWatchModeLogsWhatProtectWouldDo`, `sim.TestWatchModeLearnsTheSame` (rules equal after nine days), `TestStatusShowsRefusals`.
-- [ ] **2. World and visitor.** `sim.NewWorldFor(upstream, dataDir string, tweak func(*config.Config)) (*World, error)`; `lab.Person` with `Do(method, target, contentType string, body []byte, hdr ...string) *Answer`, `Answer.Refused() bool`; page parser tested on saved HTML.
-- [ ] **3. Traffic.** Reader for the zip files without unpacking them, seeded split, replay, attacks on learned fields.
-- [ ] **4. Apps.** One file each with `Setup`, `Visit`, `Targets`.
-- [ ] **5. Tools.** openwaf's own container with the trained data folder, against sqlmap, nuclei and ZAP.
-- [ ] **6. Seeds.** `OPENWAF_SEEDS=20 scripts/go test ./internal/sim -run TestManySeeds`.
-- [ ] **7. Look into every refusal, fix openwaf, run again, compare two runs, report.**
+- [x] **1. Watch mode.** Tests: `TestWatchModeRefusesNobody` (bait, rule in force, too fast, decoy cookie: the app answers and gets the body whole), `TestWatchModeLogsWhatProtectWouldDo`, `sim.TestWatchModeLearnsTheSame` (rules equal after nine days), `TestStatusShowsRefusals`.
+- [x] **2. World and visitor.** `sim.NewWorldFor(upstream, dataDir string, tweak func(*config.Config)) (*World, error)`; `lab.Person` with `Do(method, target, contentType string, body []byte, hdr ...string) *Answer`, `Answer.Refused() bool`; page parser tested on saved HTML.
+- [x] **3. Traffic.** Reader for the zip files without unpacking them, seeded split, replay, attacks on learned fields.
+- [x] **4. Apps.** One file each with `Setup`, `Visit`, `Targets`.
+- [x] **5. Tools.** openwaf's own container with the trained data folder, against sqlmap, nuclei and ZAP.
+- [x] **6. Seeds.** `OPENWAF_SEEDS=20 scripts/go test ./internal/sim -run TestManySeeds`.
+- [x] **7. Look into every refusal, fix openwaf, run again, compare two runs, report.**
+
+## Decisions made while building
+
+- **Second opinions.** Not planned. The lab showed that on WordPress 494 of 600 attacks landed on fields whose rules weren't blocking yet, and all got through. Unusual for the field *and* known to the OWASP rules is now enough to refuse a request.
+- **Which attack rules count** was measured on books and made-up people: four rules misjudge 1 in 100 passages and are hardly ever needed, three more count only with other evidence.
+- **Everyday writing** is told from code: `Smith & Sons`, `"red shoes"`, half a quotation, dashes, `50% off`, `$80`, `;)`, `<3`, web addresses. By itself it never gets anyone refused anymore, but it does get a second opinion.
+- **Plain words** pass where single words are usual, **whole numbers** where decimals are, and **negative numbers** where the field's name says nothing about an amount.
+- **`<` and `(`** are looked at more closely: the start of a tag or a call is something else than `<3` or `(yes)`.
+- **Two independent reviews** found 12 defects each in this step, nearly all proven with a test. All are fixed, and their scenarios are tests now.
+- **The apps' data is in memory**, and Juice Shop takes two visitors at a time. Its database made everyone wait otherwise.
+- **Not all 1,377 websites** are part of the standard run, since that takes most of a day. It draws 100, always the same.

@@ -77,6 +77,16 @@ func (t *Tally) join(o Tally) {
 // strictness is the order in which kinds of rules are shown.
 var strictness = []string{"numbers, IDs, single words", "short text", "free text", "not blocking yet", "no rule"}
 
+// kinds names the attack collection's kinds for people.
+var kinds = map[string]string{"cmdexe": "Commands", "log4shell": "Log4Shell", "shellshock": "Shellshock", "sqli": "SQL injection", "traversal": "Paths to other files", "xss": "Scripts in pages (XSS)", "xxe": "XML tricks (XXE)"}
+
+func called(kind string) string {
+	if n := kinds[kind]; n != "" {
+		return n
+	}
+	return strings.ToUpper(kind[:1]) + kind[1:]
+}
+
 func median(v []int) int {
 	if len(v) == 0 {
 		return 0
@@ -121,6 +131,7 @@ func Report(dir string) ([]byte, error) {
 			}
 		}
 		p("## Recorded traffic of %d real websites\n", len(sites)-failed)
+		p("Visitors repeat 70%% of what browsers sent to each website for nine days. Then they send the other 30%%, which openwaf has never seen. The last column is what the OWASP rules would do on their own at their usual settings, which is how most firewalls work.\n")
 		p("| Ordinary requests | Refused by openwaf | Would be refused by the OWASP rules |\n|---|---|---|")
 		p("| While learning | %s | |", share(learning.Refused, learning.Sent))
 		p("| Afterwards, like those seen before | %s | |", share(known.Refused, known.Sent))
@@ -134,6 +145,7 @@ func Report(dir string) ([]byte, error) {
 
 	if len(apps) > 0 {
 		p("## Real apps\n")
+		p("Nine days of learning and three of measuring, with regulars and newcomers who read, search, sign in, write, paste code and shop.\n")
 		p("| App | Requests | Refused while learning | Refused afterwards | Visitors who met a refusal |\n|---|---|---|---|---|")
 		attacks := map[string]*Tally{}
 		var stopped, through []int
@@ -177,6 +189,7 @@ func Report(dir string) ([]byte, error) {
 			return nil
 		}
 		p("## Attack tools\n")
+		p("Each tool attacks an app directly, and then through openwaf's own container with what it learned from the visitors above.\n")
 		p("| Tool | Target | Without openwaf | With openwaf |\n|---|---|---|---|")
 		for _, l := range tools {
 			for _, r := range l {
@@ -197,8 +210,8 @@ func Report(dir string) ([]byte, error) {
 	if t, err := readAll[TextsResult](filepath.Join(dir, "texts.json")); err != nil {
 		return nil, err
 	} else if len(t) > 0 {
-		p("## Single texts, in a field where nobody has used any special sign yet\n")
-		p("The hardest case for the second opinion. Everything is sent once, by someone new.\n")
+		p("## Single texts\n")
+		p("The hardest case: a field with a rule in force, where nobody has used any special sign yet. Everything is sent once, by someone new. Honest texts are passages from books in eight languages, with straight quotes and dashes as people type them, and made-up people from all over the world. In practice openwaf soon learns which signs people use, and then refuses less.\n")
 		for _, part := range []struct {
 			title string
 			by    map[string]map[string]*Tally
@@ -210,11 +223,11 @@ func Report(dir string) ([]byte, error) {
 				if short != nil {
 					in = share(short.Refused, short.Sent)
 				}
-				p("| %s | %s | %s | %s |", strings.ToUpper(kind[:1])+kind[1:], share(free.Refused, free.Sent), in, share(free.Classic, free.Sent))
+				p("| %s | %s | %s | %s |", called(kind), share(free.Refused, free.Sent), in, share(free.Classic, free.Sent))
 			}
 			p("")
 		}
-		p("Attack rules that matched honest text:\n")
+		p("OWASP rules that matched honest text, and what they are needed for. openwaf leaves out 932230, 932235, 932250 and 932380. It counts 932125, 941100 and 942100 only if there is more against a value.\n")
 		p("| Rule | Honest texts | Attacks | Attacks no other rule matched |\n|---|---|---|---|")
 		for _, r := range t[0].Rules {
 			p("| %d | %d | %d | %d |", r.Rule, r.Honest, r.Attacks, r.Alone)

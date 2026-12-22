@@ -104,8 +104,11 @@ case "${1:-}" in
   all)
     fetch; "$0" texts; "$0" seeds; "$0" traffic -sites 100 -out /lab/results/latest/traffic
     "$0" up; "$0" apps -out /lab/results/latest/apps; "$0" tools
-    "$0" report; "$0" down ;;
-  report) lab report "/lab/results/${2:-latest}" ;;
+    "$0" report > "$root/docs/test-results.md"; "$0" down ;;
+  report)
+    echo "# Test results"; echo
+    echo "Written by \`scripts/lab report\` with version $(git -C "$root" log -1 --format=%h -- internal cmd). [lab/README.md](../lab/README.md) says how it is measured, how to repeat it, and what it doesn't show."; echo
+    lab report "/lab/results/${2:-latest}" ;;
   *) sed -n '2,3p' "$0"; echo "Usage: scripts/lab all | fetch | texts | traffic [flags] | seeds [n] | up | apps [flags] | tools [tool] | report [folder] | look <app> | down"; exit 2 ;;
 esac
 }

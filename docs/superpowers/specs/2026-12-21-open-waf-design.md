@@ -63,7 +63,7 @@ It has failed, even if it technically works, if:
 Two choices inside A:
 
 - **Statistics build the baseline.** In the WAPP paper a plain statistical method blocked attacks as well as the one language model tested, for free, and it alone produced closed parameter sets. The one thing statistics can't know is what a field is meant for. A small model of field names fills that gap.
-- **Coraza with the OWASP Core Rule Set is a backstop, not the judge.** A match only raises suspicion about a client. It never blocks a request by itself.
+- **Coraza with the OWASP Core Rule Set is a backstop, not the judge.** A match never blocks a request by itself. Since step 3c it does give a **second opinion**: a value that is unusual for its field *and* recognised by the rules is refused, also where the learned rule isn't in force yet, and in free text. The lab showed that most attacks on real apps land on such fields, and that this costs hardly any honest visitor.
 
 ## Shape of the system
 
@@ -315,13 +315,13 @@ It ships as a Docker image with a compose file that starts both processes. A new
 
 ## How we know it works
 
-A simulator ships with the project. It runs locally against OWASP Juice Shop and a small purpose-built app, with a fake clock so weeks of learning run quickly. It plays realistic users alongside attackers:
+The test lab in `lab/` tries openwaf on real apps, recorded traffic of real websites and attack tools, see `docs/test-results.md`. A simulator ships with the project. It runs locally against OWASP Juice Shop and a small purpose-built app, with a fake clock so weeks of learning run quickly. It plays realistic users alongside attackers:
 
 | Scenario | Pass |
 |---|---|
 | Held-out legitimate traffic after learning | At most 0.1% blocked, no established client at stage 4 or 5 |
 | Attack payloads in constrained fields | At least 95% blocked |
-| Attack payloads in free text | Measured and published, with no target. This is the known weak spot. |
+| Attack payloads in free text | Measured and published, with no target. This is the known weak spot; second opinions (step 3c) cover part of it. |
 | Poisoning at 0.5%, 1% and 5% of traffic from 60 addresses, on a small and a large site | No enforced field accepts a risky change |
 | Attacker with 10 aged clients tries to open the breaker with risky values | Rule stays in `block` |
 | Attacker sends new cookies or tokens on every request | Address still climbs the stages |
@@ -345,6 +345,7 @@ Each step leaves something usable.
 1. **Proxy:** forwarding, features, event files, client stages, decoy paths and cookies, backstop, `explain`. Simulator skeleton.
 2. **Learning:** map, statistics, trust rules, modes, gate, replay, circuit breaker, rollback.
 3. **Analyst:** proposals and their tests, the model of field names. (First built on an external AI, then replaced.)
+   - **3c. Watch mode and test lab:** `mode: watch` shows what would be refused. The lab found what the simulator couldn't, and led to second opinions and to telling everyday writing from code.
 4. **Deeper traps and behaviour:** HTML planting, fake secrets, rate and harvesting limits.
 
 ## Left to the builder
