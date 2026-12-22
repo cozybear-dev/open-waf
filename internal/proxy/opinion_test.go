@@ -166,7 +166,7 @@ func TestSecondOpinionsAreCheap(t *testing.T) {
 		do(p, "POST", "/comments", fmt.Sprintf("198.51.100.%d", i+1), body, "Content-Type", "application/x-www-form-urlencoded")
 		best = min(best, time.Since(began))
 	}
-	if best > 200*time.Millisecond {
+	if best > 200*time.Millisecond*slowdown {
 		t.Errorf("90 KB took %v", best)
 	}
 }

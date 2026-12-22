@@ -335,7 +335,11 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 		// Whether those whom a temporary rule refuses are attackers decides how
 		// long it stays, so have the attack rules look too. It costs nobody extra.
 		if slices.ContainsFunc(c.ev.Mis, func(m policy.Mismatch) bool { return m.Kind == "pattern" }) {
-			p.runAside(c, r, in, 0, false)
+			if !p.runAside(c, r, in, 0, false) { // no slot free, or they come first anyway
+				v := p.consult(c.id, c.pol, c.now, r, in, false)
+				merge(&c.ev, v)
+				c.ev.Checked = !v.failed && !v.res.Partial && p.cfg.Backstop.Mode != "off"
+			}
 		}
 		return no
 	}
