@@ -228,6 +228,9 @@ func (p *Proxy) tally(o *opening, page string, n limits.Count) *events.Items {
 // after that.
 func (p *Proxy) tooMany(c *call, page string, n limits.Count, userAgent string) bool {
 	l, ok := c.pol.Items[page]
+	if !ok && page != policy.Missing {
+		l, ok = c.pol.Items[policy.Other]
+	}
 	if !ok {
 		return false
 	}

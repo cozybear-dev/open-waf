@@ -306,6 +306,7 @@ func TestHarvestingIsStopped(t *testing.T) {
 		"written otherwise": {func(n int) string {
 			return fmt.Sprint([]string{"/Orders/", "/orders/./", "//orders/", "/ORDERS;x/"}[n%4], n*10+1)
 		}, false},
+		"a rare page":       {func(n int) string { return fmt.Sprint("/product?id=1&nr=", n) }, false},
 		"with extra fields": {func(n int) string { return fmt.Sprintf("/product?id=%d&x%d_id=1&ref=%d", n, n%7, n) }, false},
 	} {
 		p, k := limited(t, func(w http.ResponseWriter, r *http.Request) {
@@ -433,5 +434,23 @@ func TestWatchingLimitsNobody(t *testing.T) {
 	}
 	if counted != 26 || held < 10 {
 		t.Errorf("counted %d, %d would have been held", counted, held)
+	}
+}
+
+func TestPagesWithoutALimitOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	p, _ := limited(t, shopWithOrders)
+	pol := *p.policy.Current()
+	pol.Version = 2
+	pol.Items = map[string]policy.Items{policy.Other: {Max: 25}, "/product": {Max: policy.NoLimit}}
+	put(t, p, &pol)
+	codes := map[string]map[int]int{"/orders/": {}, "/product?id=": {}}
+	for at := range codes {
+		for n := range 60 {
+			codes[at][do(p, "GET", fmt.Sprint(at, n*10+1), map[string]string{"/orders/": attacker, "/product?id=": visitor}[at], "").Code]++
+		}
+	}
+	if codes["/orders/"][200] != 25 || codes["/product?id="][200] != 60 {
+		t.Errorf("%v", codes)
 	}
 }

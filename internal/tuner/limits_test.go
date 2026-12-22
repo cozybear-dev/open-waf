@@ -173,11 +173,11 @@ func TestLimitThatHeldUpRegularsIsLearnedAnew(t *testing.T) {
 	}
 	busy()
 	s.step(time.Hour)
-	if m := s.max(); m != 0 {
+	if m := s.max(); m != 0 && m != policy.NoLimit {
 		t.Fatalf("still %d\n%s", m, s.log())
 	}
 	s.orderDays(2, 0, busy)
-	if m := s.max(); m != 0 {
+	if m := s.max(); m != 0 && m != policy.NoLimit {
 		t.Errorf("%d too soon", m)
 	}
 	s.orderDays(2, 0, busy)
@@ -202,7 +202,7 @@ func TestLimitsGoBackWithTheRest(t *testing.T) {
 	}
 	s.pol.Reload()
 	s.orderDays(2, 60, nil)
-	if m := s.max(); m != 0 {
+	if m := s.max(); m != 0 && m != policy.NoLimit {
 		t.Errorf("back within two days: %d", m)
 	}
 	if !strings.Contains(s.log(), "back to version") {
@@ -222,5 +222,50 @@ func TestMissingHasALimitToo(t *testing.T) {
 	}
 	if m := s.pol.Current().Items[policy.Missing].Max; m != leastMissing {
 		t.Errorf("%d\n%s", m, s.log())
+	}
+}
+
+func at(page string) func(*events.Event) {
+	return func(e *events.Event) { e.Route, e.Items.Page = page, page }
+}
+
+// An attacker takes the road that nobody uses. Staff who do have their room.
+func TestPagesThatFewPeopleUse(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, func() {
+		for p := range 3 {
+			s.opens(p, 400, at("/admin/orders/{int}"))
+			s.opens(10+p, 3, at("/rare/{int}"))
+		}
+	})
+	pol := s.pol.Current().Items
+	if m := pol[policy.Other].Max; m != leastItems { // three of the same office don't make it normal
+		t.Errorf("other pages: %d\n%s", m, s.log())
+	}
+	if own := pol["/admin/orders/{int}"].Own; len(own) != 3 || own["c_0000000000000001"] != 800 {
+		t.Errorf("staff: %v\n%s", own, s.log())
+	}
+	if _, ok := pol["/rare/{int}"]; ok {
+		t.Error("a page that needs nothing of its own has an entry")
+	}
+	s.restart()
+	s.orderDays(1, 60, nil)
+	if now := s.pol.Current().Items; now[policy.Other].Max != pol[policy.Other].Max || len(now) != len(pol) {
+		t.Errorf("after a restart: %v, was %v", now, pol)
+	}
+}
+
+func TestPageWithSoMuchThatItHasNoLimit(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, func() {
+		for p := range 60 {
+			s.opens(p, 3000, at("/tiles/{int}"))
+		}
+	})
+	if m := s.pol.Current().Items["/tiles/{int}"].Max; m != policy.NoLimit {
+		t.Errorf("%d\n%s", m, s.log())
+	}
+	if m := s.max(); m != leastItems {
+		t.Errorf("orders: %d", m)
 	}
 }

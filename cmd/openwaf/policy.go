@@ -127,7 +127,7 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 	}
 	fmt.Fprintf(w, "Rules\t%d blocking, %d raising suspicion, %d on trial\n", modes[policy.Block], modes[policy.Score], modes[policy.Shadow])
 	if cfg.Limits {
-		fmt.Fprintf(w, "Limits\ton sign-ins, and on how much visitors open of %d pages\n", len(s.Items))
+		fmt.Fprintf(w, "Limits\t%s\n", map[bool]string{true: "on sign-ins, and on how much of your content someone can open", false: "on sign-ins; for those on what visitors open, more has to be known"}[len(s.Items) > 0])
 	}
 	list, err := clients.ReadSnapshot(filepath.Join(cfg.DataDir, "clients.json"), time.Now())
 	if err != nil {
@@ -300,8 +300,15 @@ func policyCmd(_ context.Context, cfg *config.Config, args []string, out, _ io.W
 				for _, who := range slices.Sorted(maps.Keys(l.Own)) {
 					more = append(more, fmt.Sprintf("%s (%d)", who, l.Own[who]))
 				}
-				if k == policy.Missing {
+				switch {
+				case k == policy.Missing:
 					k = "addresses that aren't there"
+				case k == policy.Other:
+					k = "any page that few people use"
+				}
+				if l.Max == policy.NoLimit {
+					fmt.Fprintf(w, "%s\tno limit\t\t\n", k)
+					continue
 				}
 				fmt.Fprintf(w, "%s\t%d\t%d\t%s\n", k, l.Max, l.Max*limits.RegularShare, strings.Join(more, ", "))
 			}

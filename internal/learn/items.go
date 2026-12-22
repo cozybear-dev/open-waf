@@ -73,6 +73,26 @@ func (u *Use) Normal(need int) int {
 	return all[len(all)-1-min(need-1, len(all)/4)]
 }
 
+// Pool takes several pages together, each visitor with the page they use most.
+func (w *Window) Pool(pages []string) *Use {
+	all := &Use{most: map[uint64]int{}}
+	for _, page := range pages {
+		u := w.Items[page]
+		for net, ids := range u.Who.nets {
+			for _, id := range ids {
+				if p := w.people[id]; p != nil && p.Net == net {
+					all.Who.add(p, u.Who.first, u.Who.last)
+				}
+			}
+		}
+		for net, n := range u.most {
+			all.most[net] = max(all.most[net], n)
+		}
+		all.sum, all.n = all.sum+u.sum, all.n+u.n
+	}
+	return all
+}
+
 // Mean is what an ordinary visitor opens.
 func (u *Use) Mean() float64 {
 	if u.n == 0 {

@@ -52,6 +52,12 @@ type Items struct {
 // visitor.
 const Missing = "missing"
 
+// Other stands for pages that too few people use to know what is normal there.
+const Other = "other"
+
+// NoLimit is the Max of a page that must not fall under Other.
+const NoLimit = 1 << 30
+
 // Exclusion switches off one backstop rule on one route.
 type Exclusion struct {
 	Rule  int    `json:"rule"`
@@ -132,7 +138,7 @@ func (p *Policy) validate() error {
 		}
 	}
 	for at, l := range p.Items {
-		if l.Max < 1 || (at != Missing && !strings.HasPrefix(at, "/")) {
+		if l.Max < 1 || (at != Missing && at != Other && !strings.HasPrefix(at, "/")) {
 			return fmt.Errorf("the limit for %q is not usable", at)
 		}
 	}
