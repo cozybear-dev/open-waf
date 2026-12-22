@@ -6,7 +6,7 @@ COPY --from=nuclei /usr/local/bin/nuclei /usr/local/bin/nuclei
 COPY sqlmap-1.10.12-py2.py3-none-any.whl /tmp/
 RUN pip install --no-index --no-deps --break-system-packages /tmp/sqlmap-1.10.12-py2.py3-none-any.whl
 ADD nuclei-templates-10.5.4.tar.gz /templates
-COPY attack.py /attack.py
 RUN chmod -R a+rX /templates
+COPY attack.py /attack.py
 USER zap
 ENTRYPOINT ["python3", "/attack.py"]
