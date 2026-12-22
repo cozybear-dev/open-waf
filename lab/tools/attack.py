@@ -75,13 +75,22 @@ def zap(out):
         url = SITES[app]
         home = tempfile.mkdtemp()
         plan = home + "/plan.yaml"
+        # Pages that a visitor would come across after signing in, which ZAP doesn't.
+        pages = {
+            "juice-shop": [{"url": SHOP + "/rest/products/search?q=apple", "method": "GET"}, {"url": SHOP + "/rest/user/login", "method": "POST", "headers": ["Content-Type:application/json"], "data": '{"email":"a@b.example","password":"x"}'}],
+            "dvwa": [{"url": DVWA + "/vulnerabilities/" + p, "method": "GET"} for p in ("sqli/?id=1&Submit=Submit", "xss_r/?name=Ann", "fi/?page=include.php")],
+        }.get(app, [])
+        login = [{"type": "replacer", "rules": [{"description": "signed in", "matchType": "req_header", "matchString": "Cookie", "matchRegex": False, "replacementString": dvwa_cookie("203.0.113.99")}]}] if app == "dvwa" else []
         with open(plan, "w") as f:
             json.dump({
-                "env": {"contexts": [{"name": "lab", "urls": [url], "includePaths": [re.escape(url) + ".*"]}], "parameters": {"failOnError": False, "progressToStdout": True}},
+                "env": {"contexts": [{"name": "lab", "urls": [url], "includePaths": [re.escape(url) + ".*"], "excludePaths": [".*(logout|setup|security|csrf|install)\\\\.?.*"]}], "parameters": {"failOnError": False, "progressToStdout": True}},
                 "jobs": [
+                    *login,
                     {"type": "spider", "parameters": {"context": "lab", "url": url, "maxDuration": 2}},
-                    *([{"type": "requestor", "requests": [{"url": SHOP + "/rest/products/search?q=apple", "method": "GET"}, {"url": SHOP + "/rest/user/login", "method": "POST", "headers": ["Content-Type:application/json"], "data": '{"email":"a@b.example","password":"x"}'}]}] if app == "juice-shop" else []),
-                    {"type": "activeScan", "parameters": {"context": "lab", "maxScanDurationInMins": 8, "threadPerHost": 4}},
+                    *([{"type": "requestor", "requests": pages}] if pages else []),
+                    {"type": "activeScan", "parameters": {"context": "lab", "maxScanDurationInMins": 8, "threadPerHost": 4},
+                     # This one starts a browser for each page, which takes more memory than there is.
+                     "policyDefinition": {"defaultStrength": "medium", "defaultThreshold": "medium", "rules": [{"id": 40026, "name": "DOM XSS", "threshold": "off"}]}},
                     {"type": "report", "parameters": {"template": "traditional-json", "reportDir": home, "reportFile": "report.json"}},
                 ],
             }, f)
