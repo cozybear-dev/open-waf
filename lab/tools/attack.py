@@ -96,6 +96,8 @@ def zap(out):
 
 tool, via, path, only = (sys.argv[1:] + [""])[:4]
 results = []
+if only and os.path.exists(path):  # keep what there is about other targets
+    results = [r for r in json.load(open(path)) if only not in r["target"]]
 for r, text in {"sqlmap": sqlmap, "nuclei": nuclei, "zap": zap}[tool](path):
     r = {"tool": tool, "via": via, **r}
     results.append(r)

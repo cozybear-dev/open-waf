@@ -31,7 +31,7 @@ Results and downloads go to `~/.cache/openwaf-lab`. If the traffic part is stopp
 
 **Attacks.** 37,000 of them come with the recorded traffic. They are put into fields that people really used, each by a visitor openwaf has never seen, so that only its rules can stop them. Then come attackers who keep trying from one address.
 
-**Tools.** sqlmap, nuclei and ZAP attack the apps, first directly and then through openwaf's own container, which has what it learned from the visitors. sqlmap also gets a second try with disguised attacks and a new address for every request.
+**Tools.** sqlmap, nuclei and ZAP attack the apps, first directly and then through openwaf's own container, which has what it learned from the visitors. sqlmap also gets a second try with disguised attacks and a new address for every request. `OPENWAF_LAB_TARGET=juice-shop scripts/lab tools nuclei` repeats one tool on one target.
 
 **Refused** always means refused by openwaf, not by the app: the answer carries openwaf's reference.
 
