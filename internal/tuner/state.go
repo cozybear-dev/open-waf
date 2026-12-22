@@ -47,10 +47,11 @@ type Candidate struct {
 	Proposal string      `json:"proposal"`
 }
 
-// Undoable is the rule before the AI had it made stricter.
+// Undoable is the rule before the analyst had it made stricter.
 type Undoable struct {
 	Rule     policy.Rule `json:"rule"`
 	Proposal string      `json:"proposal"`
+	Accepted bool        `json:"accepted,omitempty"` // by the operator, so only they take it back
 }
 
 // Held is a change that needs a person's judgement.
@@ -64,9 +65,10 @@ type Held struct {
 	Since   time.Time           `json:"since"`
 	Last    time.Time           `json:"last"`
 
-	Next      *policy.Rule `json:"next,omitempty"` // accepting means this stricter rule
+	Next      *policy.Rule `json:"next,omitempty"`     // accepting means this stricter rule
+	Harmless  int          `json:"harmless,omitempty"` // visitors who stand against it with something harmless
 	Proposal  string       `json:"proposal,omitempty"`
-	Advice    string       `json:"advice,omitempty"` // what the AI thinks
+	Advice    string       `json:"advice,omitempty"` // what the analyst thinks
 	AdviceWhy string       `json:"advice_why,omitempty"`
 }
 
@@ -93,18 +95,19 @@ type state struct {
 	Visitors int                  `json:"visitors,omitempty"` // in the last week
 	Need     int                  `json:"need,omitempty"`
 
-	Proposals  []Filed            `json:"proposals,omitempty"`
-	Filed      int                `json:"filed,omitempty"` // for numbering
-	Notes      []Note             `json:"notes,omitempty"`
-	Merged     []string           `json:"merged,omitempty"`     // paths merged on request
-	Bait       []string           `json:"bait,omitempty"`       // added on request
-	NoBait     []string           `json:"no_bait,omitempty"`    // and taken out
-	Exclusions []policy.Exclusion `json:"exclusions,omitempty"` // added on request
-	Temporary  []Temporary        `json:"temporary,omitempty"`
+	Proposals  []Filed              `json:"proposals,omitempty"`
+	Filed      int                  `json:"filed,omitempty"`      // for numbering
+	Looked     time.Time            `json:"looked,omitzero"`      // when the analyst last went over the evidence
+	Merged     []string             `json:"merged,omitempty"`     // paths merged on a proposal
+	Bait       []string             `json:"bait,omitempty"`       // added on a proposal
+	NoBait     []string             `json:"no_bait,omitempty"`    // and taken out
+	Exclusions []policy.Exclusion   `json:"exclusions,omitempty"` // added on a proposal
+	Temporary  []Temporary          `json:"temporary,omitempty"`
+	Added      map[string]time.Time `json:"added,omitempty"` // when bait and exclusions were
 }
 
 func newState() *state {
-	return &state{Rules: map[string]*Life{}, Known: map[string][]string{}, Flags: map[string][]string{}, Held: map[string]*Held{}, Apart: map[string]time.Time{}}
+	return &state{Rules: map[string]*Life{}, Known: map[string][]string{}, Flags: map[string][]string{}, Held: map[string]*Held{}, Apart: map[string]time.Time{}, Added: map[string]time.Time{}}
 }
 
 func loadState(path string) (*state, bool, error) {
@@ -124,6 +127,11 @@ func loadState(path string) (*state, bool, error) {
 			delete(s.Rules, k)
 		}
 	}
+	if s.Added == nil {
+		s.Added = map[string]time.Time{}
+	}
+	// Remarks of the external AI that openwaf used to ask.
+	s.Proposals = slices.DeleteFunc(s.Proposals, func(f Filed) bool { return f.Kind == "note" || f.Kind == "advise" })
 	return s, true, nil
 }
 
@@ -184,9 +192,9 @@ func widen(r policy.Rule, f features.Features) policy.Rule {
 				r.Types = append(r.Types, f.Type)
 				continue
 			}
-			// It is text after all. Allow the signs seen and no others.
+			// It is text after all. Of the signs that code needs, allow those seen.
 			r.Types = nil
-			r.Allow = learn.Harmless | policy.Groups(f.Classes&features.Risky)
+			r.Allow = learn.Harmless&^policy.Groups(policy.Code) | policy.Groups(f.Classes)
 			r.MaxLen = max(64, r.MaxLen, 2*f.Len)
 		case "characters":
 			r.Allow |= policy.Groups(f.Classes)

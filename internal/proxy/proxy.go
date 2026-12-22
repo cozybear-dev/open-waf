@@ -292,12 +292,17 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 	}
 	c.ev.Amb = in.Ambiguities
 	if no := p.judge(c, r, in, &d); no != nil {
+		// Whether those whom a temporary rule refuses are attackers decides how
+		// long it stays, so have the attack rules look too. It costs nobody extra.
+		if slices.ContainsFunc(c.ev.Mis, func(m policy.Mismatch) bool { return m.Kind == "pattern" }) {
+			p.runAside(c, r, in, 0, false)
+		}
 		return no
 	}
-	if p.runAside(c, r, in, d.Stage) {
+	if p.runAside(c, r, in, d.Stage, true) {
 		return nil
 	}
-	v := p.consult(c.id, c.pol, c.now, r, in)
+	v := p.consult(c.id, c.pol, c.now, r, in, true)
 	merge(&c.ev, v)
 	if v.charged {
 		d = p.standing(c)
@@ -310,10 +315,11 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 	return nil
 }
 
-// consult runs the backstop and charges the client for what it finds.
-func (p *Proxy) consult(id clients.Identity, pol *policy.Policy, now time.Time, r *http.Request, in *request.Parsed) (v verdict) {
+// consult runs the backstop and, if asked to, charges the client for what it
+// finds.
+func (p *Proxy) consult(id clients.Identity, pol *policy.Policy, now time.Time, r *http.Request, in *request.Parsed, charge bool) (v verdict) {
 	v.res = p.backstop.Check(r, in, id.IP.String(), func(rule int) bool { return pol.Excluded(rule, in.Route) })
-	if v.res.Points > 0 && p.cfg.Backstop.Mode == "score" {
+	if charge && v.res.Points > 0 && p.cfg.Backstop.Mode == "score" {
 		p.tracker.Charge(id, clients.Evidence{Kind: "backstop", Points: float64(min(v.res.Points, backstopLimit)), Cap: backstopCap}, now)
 		v.charged = true
 	}
@@ -324,7 +330,7 @@ func (p *Proxy) consult(id clients.Identity, pol *policy.Policy, now time.Time, 
 // its answer couldn't change what happens to this request. That is the case
 // for everyone not already under suspicion. If all slots are busy the request
 // waits its turn, so a flood can't pile up work without limit.
-func (p *Proxy) runAside(c *call, r *http.Request, in *request.Parsed, stage int) bool {
+func (p *Proxy) runAside(c *call, r *http.Request, in *request.Parsed, stage int, charge bool) bool {
 	if stage >= 3 || (stage == 2 && p.cfg.Backstop.Mode == "score") || p.cfg.OnError == "closed" {
 		return false
 	}
@@ -345,7 +351,7 @@ func (p *Proxy) runAside(c *call, r *http.Request, in *request.Parsed, stage int
 			<-p.aside
 			out <- v
 		}()
-		v = p.consult(id, pol, now, seen, in)
+		v = p.consult(id, pol, now, seen, in, charge)
 	}()
 	return true
 }
@@ -418,7 +424,9 @@ func (p *Proxy) record(c *call, action string, status int) {
 	p.pending.Add(1)
 	go func() {
 		defer p.pending.Add(-1)
-		merge(&ev, <-late)
+		v := <-late
+		merge(&ev, v)
+		ev.Checked = action == "baseline" && !v.failed && !v.res.Partial && p.cfg.Backstop.Mode != "off"
 		p.events.Write(ev)
 	}()
 }

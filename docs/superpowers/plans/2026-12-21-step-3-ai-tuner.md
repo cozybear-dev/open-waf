@@ -1,5 +1,7 @@
 # Step 3: AI Tuner Implementation Plan
 
+> **Replaced in part on 2026-12-22.** The external AI is gone; see [step 3b](2026-12-22-step-3b-local-analyst.md). The proposals and their tests described here are still in use.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Once a day an AI reads a summary of what the firewall saw, looks things up, and proposes changes. Every proposal has to prove itself against real traffic before it counts.

@@ -30,6 +30,7 @@ const (
 	trialAgrees  = 0.9    // share of trial requests the app must accept
 	maxLearned   = 15_000 // rules in all; a policy can hold 20,000
 	maxPerRoute  = 200
+	insistFor    = 12 * time.Hour
 )
 
 func split(key string) (route, field string) {
@@ -84,10 +85,16 @@ func (t *Tuner) Step() error {
 	if err != nil {
 		return err
 	}
-	defer t.report(w, now)
-	if todo.empty() {
-		return nil
+	if !todo.empty() {
+		if err := t.act(w, todo, now); err != nil {
+			return err
+		}
 	}
+	return t.look(w, now)
+}
+
+// act does the work that takes reading last week's events.
+func (t *Tuner) act(w *learn.Window, todo work, now time.Time) error {
 	objections, err := t.replay(w, todo.ready)
 	if err != nil {
 		return err
@@ -353,7 +360,11 @@ func (t *Tuner) learn(w *learn.Window, now time.Time) {
 				continue
 			}
 			if l == nil {
-				t.start(key, *r, now, fmt.Sprintf("learned from %d visitors", e.All.Clients()))
+				why := fmt.Sprintf("learned from %d visitors", e.All.Clients())
+				if t.cfg.Analyst && !certain(field, *r) {
+					*r, why = roomy(*r), why+", and the name says that it can hold more than they sent so far"
+				}
+				t.start(key, *r, now, why)
 				t.st.Rules[key].Support = e.All.Clients()
 				continue
 			}
@@ -420,7 +431,9 @@ func merge(old, add policy.Rule) (policy.Rule, bool) {
 		}
 		next.Types = slices.Clone(old.Types)
 		for _, ty := range add.Types {
-			if !slices.Contains(next.Types, ty) {
+			// Naming a kind that is accepted anyway would make a difference: among
+			// numbers a few words are suspect, among words they are not.
+			if !next.Accepts(ty) {
 				next.Types = append(next.Types, ty)
 			}
 		}
@@ -434,7 +447,7 @@ func merge(old, add policy.Rule) (policy.Rule, bool) {
 		next.Allow, next.Soft = 0, 0
 	}
 	gain := (next.Allow | next.Soft) &^ (old.Allow | old.Soft)
-	return next, (next.Free && !old.Free) || gain&policy.Groups(features.Risky) != 0
+	return next, (next.Free && !old.Free) || gain&policy.Groups(policy.Code) != 0
 }
 
 func same(a, b policy.Rule) bool {
@@ -488,18 +501,26 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 			continue
 		}
 		if l.Was != nil {
-			// The AI had this rule made stricter. Two real visitors who were fine
-			// with the old one are enough to go back.
+			// The analyst had this rule made stricter. Two real visitors who were fine
+			// with the old one are enough to go back, or a few newcomers.
 			hurt := map[uint64]bool{}
+			d := &dissent{}
 			for _, m := range res.Misses {
-				if m.T.After(l.Quiet) && w.Real(m.Person) && l.Rule.Check(m.F).Kind != "" && l.Was.Rule.Check(m.F).Kind == "" {
+				if v := l.Was.Rule.Check(m.F); !m.T.After(l.Quiet) || l.Rule.Check(m.F).Kind == "" || (v.Kind != "" && !v.Soft) {
+					continue
+				}
+				if w.Real(m.Person) {
 					hurt[m.ID] = true
 				}
+				d.add(w, m.Person, m.F, m.T)
 			}
-			if len(hurt) >= 2 {
-				t.takeBack(key, l, fmt.Sprintf("%d real visitors sent what the stricter rule refuses", len(hurt)))
+			if !l.Was.Accepted && (len(hurt) >= 2 || d.newcomers(l.Rule)) {
+				t.takeBack(key, l, "visitors sent what the stricter rule refuses")
 				continue
 			}
+		}
+		if t.insisted(key, l, w, res) {
+			continue
 		}
 		var harmless, risky, shown crowd
 		for _, m := range res.Misses {
@@ -540,6 +561,32 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 		}
 	}
 	return big
+}
+
+// insisted accepts what a regular visitor keeps sending although it is refused,
+// if it can do no harm at all: a single word or another kind of number, say
+// "12a" for a house number. Anything more takes several people.
+func (t *Tuner) insisted(key string, l *Life, w *learn.Window, res learn.Result) bool {
+	first, next, who := map[uint64]time.Time{}, l.Rule, 0
+	for _, m := range res.Misses {
+		if m.Kind != "type" || !m.Blocked || m.Risky || !m.Est || !w.Real(m.Person) || !m.T.After(l.Quiet) || l.Rule.Accepts(m.F.Type) || m.F.Type == features.Text || m.F.Type == features.URL {
+			continue
+		}
+		if at, known := first[m.ID]; !known {
+			first[m.ID] = m.T
+		} else if m.T.Sub(at) >= insistFor {
+			next = widen(next, features.Features{Type: m.F.Type, Len: 1, Classes: m.F.Classes})
+			who++
+		}
+	}
+	if who == 0 || same(next, l.Rule) {
+		return false
+	}
+	l.Rule = next
+	l.Rule.Rev++
+	l.Born = 0
+	t.note(key, "accepts a little more", "a regular visitor keeps sending it, and it can do no harm")
+	return true
 }
 
 func (t *Tuner) accept(key string, l *Life, values []features.Features, why string) {

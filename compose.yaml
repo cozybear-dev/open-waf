@@ -27,14 +27,5 @@ services:
     network_mode: none
     cpus: 1
 
-  # An AI that looks over the results once a day, through the Claude API. Set
-  # ANTHROPIC_API_KEY, then: docker compose --profile ai up -d
-  # To use a subscription instead, see "Let an AI help" in the README.
-  analyst:
-    <<: *openwaf
-    profiles: ["ai"]
-    command: ["analyst"]
-    environment: ["ANTHROPIC_API_KEY"]
-
 volumes:
   openwaf-data:

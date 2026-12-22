@@ -3,6 +3,7 @@ package tuner
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,17 +27,20 @@ const (
 	// Attackers can look like regulars, so their say is limited.
 	maxExcludedPerPage = 3
 	waitAtMost         = 3 * day
+	lasts              = 30 * day // what is taken from attackers' or visitors' behaviour, unless renewed
 	maxTemporary       = 20
 	maxDays            = 14
-	suspects           = 3 // clients an attack pattern must have been seen with
+	suspects           = 3 // networks an attack pattern must have been seen in
 	hitMargin          = 5 // times as many real visitors as attackers
 	minNames           = 10
 	nextRevs           = 1_000_000 // revisions of rules on trial start here, apart from the others
-	fewDoubt           = 20        // one visitor in this many may be an attacker who taught a field badly
+	// One visitor in this many may be an attacker who taught a field badly.
+	fewDoubt = 20 // if what they send is harmless
+	fewHarsh = 5  // if it could be an attack
 )
 
-// Proposal is a change suggested by the AI. Unused fields stay empty. Nothing
-// in it is believed: each kind has a test it must pass.
+// Proposal is a change that the analyst suggests. Unused fields stay empty.
+// Nothing in it is believed: each kind has a test it must pass.
 type Proposal struct {
 	Kind       string   `json:"kind"`
 	Rule       string   `json:"rule,omitempty"`        // tighten: "GET /list|query:sort"
@@ -49,8 +53,6 @@ type Proposal struct {
 	MinLen     int      `json:"min_len,omitempty"`     // temporary
 	Days       int      `json:"days,omitempty"`        // temporary
 	Path       string   `json:"path,omitempty"`        // add_bait, retire_bait, merge
-	Held       string   `json:"held,omitempty"`        // advise
-	Verdict    string   `json:"verdict,omitempty"`     // advise: accept, dismiss or unsure
 	Why        string   `json:"why"`
 }
 
@@ -62,12 +64,6 @@ type Filed struct {
 	Status string    `json:"status"` // waiting, testing, waiting for you, in force, refused or ended
 	Note   string    `json:"note,omitempty"`
 	Done   time.Time `json:"done,omitzero"`
-}
-
-// Note is a remark for the operator.
-type Note struct {
-	At   time.Time `json:"at"`
-	Text string    `json:"text"`
 }
 
 // Temporary is an attack pattern in force.
@@ -118,8 +114,6 @@ func (p Proposal) tidy() Proposal {
 		q.Page, q.Field, q.Signs, q.MinLen, q.Days = Clean(p.Page, 300), Clean(p.Field, 200), words(p.Signs), p.MinLen, p.Days
 	case "add_bait", "retire_bait", "merge":
 		q.Path = Clean(p.Path, 120)
-	case "advise":
-		q.Held, q.Verdict = Clean(p.Held, 20), Clean(p.Verdict, 10)
 	}
 	return q
 }
@@ -136,6 +130,10 @@ var (
 	reBait     = regexp.MustCompile(`^(/[A-Za-z0-9._~-]{1,60}){1,6}$`)
 	reTimedFor = regexp.MustCompile(`^(query|form|json|path|filename):[A-Za-z0-9_$.:\[\]{}-]{1,200}$`)
 )
+
+// unusual holds the signs that attacks are made of and ordinary sentences are
+// not. Quotes, dashes, & and ; are in both.
+const unusual = features.Angle | features.Brace | features.Backslash | features.Control
 
 // tightTypes are the kinds of value a stricter rule can be limited to.
 var tightTypes = []features.Type{features.Bool, features.Int, features.Decimal, features.UUID, features.Date, features.Email, features.Token, features.Word}
@@ -161,21 +159,8 @@ func (t *Tuner) Propose(ps []Proposal) []string {
 		taken++
 		t.st.Filed++
 		f := Filed{ID: fmt.Sprintf("P%d", t.st.Filed), At: now, Proposal: p, Status: "waiting"}
-		switch p.Kind {
-		case "note":
-			f.Status, f.Done = "in force", now
-			t.st.Notes = append(t.st.Notes, Note{now, p.Why})
-			t.st.Notes = t.st.Notes[max(0, len(t.st.Notes)-30):]
-			out[i] = f.ID + ": noted"
-		case "advise":
-			f.Status, f.Done = "in force", now
-			h := t.st.Held[p.Held]
-			h.Advice, h.AdviceWhy = p.Verdict, p.Why
-			out[i] = f.ID + ": shown to the operator"
-		default:
-			out[i] = f.ID + ": will be tested against traffic"
-		}
 		t.st.Proposals = append(t.st.Proposals, f)
+		out[i] = f.ID + ": will be tested against traffic"
 	}
 	if n := len(t.st.Proposals); n > keepFiled {
 		t.st.Proposals = slices.Clone(t.st.Proposals[n-keepFiled:])
@@ -194,7 +179,9 @@ func (t *Tuner) check(p Proposal, now time.Time) error {
 	waiting := 0
 	for _, f := range t.st.Proposals {
 		if f.Done.IsZero() {
-			waiting++
+			if f.Status != "waiting for you" {
+				waiting++
+			}
 			if f.same(p) {
 				return fmt.Errorf("already being tested as %s", f.ID)
 			}
@@ -206,17 +193,6 @@ func (t *Tuner) check(p Proposal, now time.Time) error {
 		return fmt.Errorf("%d proposals are still being tested", waiting)
 	}
 	switch p.Kind {
-	case "note":
-		if p.Why == "" {
-			return fmt.Errorf("an empty note")
-		}
-	case "advise":
-		if t.st.Held[p.Held] == nil {
-			return fmt.Errorf("nothing is waiting under %q", Clean(p.Held, 20))
-		}
-		if !slices.Contains([]string{"accept", "dismiss", "unsure"}, p.Verdict) {
-			return fmt.Errorf("the verdict must be accept, dismiss or unsure")
-		}
 	case "tighten":
 		l := t.st.Rules[p.Rule]
 		_, field := split(p.Rule)
@@ -235,7 +211,7 @@ func (t *Tuner) check(p Proposal, now time.Time) error {
 		}
 	case "exclude":
 		if t.page(p.Page) == "" || p.AttackRule < 1 {
-			return fmt.Errorf("name a page and an attack rule from the report")
+			return fmt.Errorf("there is no such page or attack rule")
 		}
 	case "temporary":
 		if _, err := t.pattern(p, "x", now); err != nil {
@@ -266,7 +242,7 @@ func (t *Tuner) page(name string) string {
 
 // tighter builds the stricter rule a proposal describes.
 func tighter(old policy.Rule, p Proposal) (policy.Rule, error) {
-	r := policy.Rule{Mode: policy.Shadow, MaxLen: old.MaxLen, Neg: old.Neg}
+	r := policy.Rule{Mode: policy.Shadow, MaxLen: old.MaxLen, Neg: old.Neg || len(old.Types) == 0}
 	for _, name := range p.Types {
 		ty := features.Type(name)
 		if !slices.Contains(tightTypes, ty) {
@@ -288,7 +264,7 @@ func tighter(old policy.Rule, p Proposal) (policy.Rule, error) {
 	if len(r.Types) == 0 {
 		r.Types, r.Allow, r.Soft, r.Free = old.Types, old.Allow, old.Soft, old.Free
 	}
-	if same(r, policy.Rule{Types: old.Types, Allow: old.Allow, Soft: old.Soft, Free: old.Free, MaxLen: old.MaxLen, Neg: old.Neg}) {
+	if same(r, policy.Rule{Types: old.Types, Allow: old.Allow, Soft: old.Soft, Free: old.Free, MaxLen: old.MaxLen, Neg: r.Neg}) {
 		return r, fmt.Errorf("that is what the rule already says")
 	}
 	return r, nil
@@ -298,10 +274,10 @@ func tighter(old policy.Rule, p Proposal) (policy.Rule, error) {
 func (t *Tuner) pattern(p Proposal, id string, now time.Time) (policy.Pattern, error) {
 	out := policy.Pattern{ID: id, Page: p.Page, Field: p.Field, MinLen: p.MinLen, Mode: policy.Score}
 	if p.Page != "" && t.page(p.Page) == "" {
-		return out, fmt.Errorf("name a page from the report, or none")
+		return out, fmt.Errorf("there is no such page")
 	}
 	if p.Field != "" && !reTimedFor.MatchString(p.Field) {
-		return out, fmt.Errorf("name a field as in the report, or none")
+		return out, fmt.Errorf("there is no such field")
 	}
 	if p.Days < 1 || p.Days > maxDays {
 		return out, fmt.Errorf("it can last 1 to %d days", maxDays)
@@ -317,8 +293,8 @@ func (t *Tuner) pattern(p Proposal, id string, now time.Time) (policy.Pattern, e
 		}
 		out.Signs |= 1 << i
 	}
-	if out.Signs&policy.Groups(features.Risky) == 0 {
-		return out, fmt.Errorf("name at least one sign that attacks are made of")
+	if out.Signs&policy.Groups(unusual) == 0 {
+		return out, fmt.Errorf("name at least one sign that people hardly ever use in a text")
 	}
 	if len(t.st.Temporary) >= maxTemporary {
 		return out, fmt.Errorf("%d temporary rules are in force already", maxTemporary)
@@ -343,6 +319,7 @@ func (t *Tuner) settle(id, status, note string) {
 func (t *Tuner) consider(w *learn.Window, now time.Time) map[string]policy.Pattern {
 	patterns := map[string]policy.Pattern{}
 	t.watchPatterns(w, now)
+	t.expire(w, now)
 	t.sweep(now)
 	for i := range t.st.Proposals {
 		f := &t.st.Proposals[i]
@@ -368,22 +345,23 @@ func (t *Tuner) consider(w *learn.Window, now time.Time) map[string]policy.Patte
 			r.Rev = nextRevs + l.Tries
 			l.Next = &Candidate{Rule: r, Since: now, Proposal: f.ID}
 			t.settle(f.ID, "testing", "running next to the rule in force")
-			t.note(f.Rule, "trying a stricter rule: "+r.String(), "proposed by the AI: "+f.Why)
+			t.note(f.Rule, "trying a stricter rule: "+r.String(), "the analyst: "+f.Why)
 		case "exclude":
 			t.considerExclusion(w, f, done)
 		case "add_bait":
 			shape := request.RouteShape(f.Path)
 			switch {
-			case slices.ContainsFunc(t.bait(), func(d string) bool { return strings.EqualFold(d, f.Path) }):
+			case t.isBait(f.Path):
 				done(false, "it is bait already")
 			case len(t.st.Bait) >= maxExtraBait:
 				done(false, fmt.Sprintf("%d paths have been added already", maxExtraBait))
-			case w.Visited(shape):
+			case w.Visited(shape) || w.Astray(f.Path) > 0:
 				done(false, "real visitors ask for that address")
 			default:
 				t.st.Bait = append(t.st.Bait, f.Path)
+				t.st.Added[baited(f.Path)] = now
 				t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return d == f.Path })
-				t.note("", "new bait: "+f.Path, "proposed by the AI: "+f.Why)
+				t.note("", "new bait: "+f.Path, "the analyst: "+f.Why)
 				done(true, "")
 			}
 		case "retire_bait":
@@ -396,17 +374,18 @@ func (t *Tuner) consider(w *learn.Window, now time.Time) map[string]policy.Patte
 			switch at := slices.Index(t.st.Bait, f.Path); {
 			case at >= 0:
 				t.st.Bait = slices.Delete(t.st.Bait, at, at+1)
-				t.note("", "no longer bait: "+f.Path, "proposed by the AI: "+f.Why)
+				t.note("", "no longer bait: "+f.Path, "the analyst: "+f.Why)
 				done(true, "")
 			case !slices.Contains(t.bait(), f.Path):
 				done(false, "it is not bait")
 			case original <= minBait:
 				done(false, fmt.Sprintf("at least %d of the original ones have to stay", minBait))
-			case !w.Visited(request.RouteShape(f.Path)):
-				done(false, "no real visitor asks for it, so it does no harm")
+			case w.Astray(f.Path) < w.Need:
+				done(false, "hardly any regular visitor asks for it, so it does little harm")
 			default:
 				t.st.NoBait = append(t.st.NoBait, f.Path)
-				t.note("", "no longer bait: "+f.Path, "proposed by the AI: "+f.Why)
+				t.st.Added[unbaited(f.Path)] = now
+				t.note("", "no longer bait: "+f.Path, "the analyst: "+f.Why)
 				done(true, "")
 			}
 		case "merge":
@@ -424,7 +403,7 @@ func (t *Tuner) consider(w *learn.Window, now time.Time) map[string]policy.Patte
 				done(false, hurts)
 			default:
 				t.st.Merged = union(t.st.Merged, []string{at})
-				t.note("", "merging the pages under "+f.Path, "proposed by the AI: "+f.Why)
+				t.note("", "merging the pages under "+f.Path, "the analyst: "+f.Why)
 				done(true, "")
 			}
 		case "temporary":
@@ -518,19 +497,86 @@ func (t *Tuner) mergeHurts(w *learn.Window, at string, strict bool) string {
 }
 
 func (t *Tuner) considerExclusion(w *learn.Window, f *Filed, done func(bool, string)) {
-	var real learn.Support
-	attackers := map[uint64]bool{}
-	for _, h := range w.Hits {
-		if h.Page != f.Page || !slices.Contains(h.Rules, f.AttackRule) {
-			continue
-		}
-		if h.Bad || h.Hostile() {
-			attackers[h.ID] = true
-		} else if h.Clean() {
-			real.Add(h.Person, t.now())
-		}
+	at := alarm{f.Page, f.AttackRule}
+	if why := t.misjudges(w, at, alarms(w, t.now())[at]); why != "" {
+		done(false, why)
+		return
 	}
 	x := policy.Exclusion{Rule: f.AttackRule, Route: t.page(f.Page)}
+	t.st.Exclusions = append(t.st.Exclusions, x)
+	t.st.Added[excluded(x)] = t.now()
+	t.note("", fmt.Sprintf("attack rule %d no longer counts on %s", f.AttackRule, f.Page), "the analyst: "+f.Why)
+	done(true, "")
+}
+
+// hiddenPath reports whether part of a path starts with a dot.
+func hiddenPath(path string) bool { return strings.Contains(path, "/.") }
+
+func excluded(x policy.Exclusion) string { return fmt.Sprintf("exclude|%d|%s", x.Rule, x.Route) }
+
+func baited(path string) string { return "bait|" + path }
+
+func unbaited(path string) string { return "no bait|" + path }
+
+// expire ends what the analyst brought about long ago. If the reason is still
+// there, it comes back.
+func (t *Tuner) expire(w *learn.Window, now time.Time) {
+	old := func(key string) bool {
+		at, known := t.st.Added[key]
+		if !known {
+			t.st.Added[key] = now // from before this was written down
+		}
+		return known && now.Sub(at) > lasts
+	}
+	t.st.Exclusions = slices.DeleteFunc(t.st.Exclusions, func(x policy.Exclusion) bool {
+		if !old(excluded(x)) {
+			return false
+		}
+		t.note("", fmt.Sprintf("attack rule %d counts again on %s", x.Rule, x.Route), "a month has passed")
+		return true
+	})
+	t.st.Bait = slices.DeleteFunc(t.st.Bait, func(path string) bool {
+		if !old(baited(path)) || w.Bait[strings.ToLower(path)] > 0 {
+			return false
+		}
+		t.note("", "no longer bait: "+path, "nobody has asked for it in a month")
+		return true
+	})
+	t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(path string) bool {
+		if !old(unbaited(path)) || w.Astray(path) >= w.Need {
+			return false
+		}
+		t.note("", "bait again: "+path, "regular visitors no longer ask for it")
+		return true
+	})
+	for id, h := range t.st.Held {
+		if h.Next != nil && now.Sub(h.Since) > lasts {
+			delete(t.st.Held, id)
+			t.settle(h.Proposal, "refused", "you haven't decided in a month")
+		}
+	}
+	keep := map[string]bool{}
+	for _, x := range t.st.Exclusions {
+		keep[excluded(x)] = true
+	}
+	for _, p := range t.st.Bait {
+		keep[baited(p)] = true
+	}
+	for _, p := range t.st.NoBait {
+		keep[unbaited(p)] = true
+	}
+	maps.DeleteFunc(t.st.Added, func(k string, _ time.Time) bool { return !keep[k] })
+	for i := range t.st.Proposals {
+		if f := &t.st.Proposals[i]; f.Status == "in force" && (f.Kind == "exclude" || f.Kind == "add_bait" || (f.Kind == "retire_bait" && slices.Contains(t.base.Decoys, f.Path))) && !t.inForce(*f) {
+			t.settle(f.ID, "ended", "")
+		}
+	}
+}
+
+// misjudges says why an attack rule should stay in use on a page, or returns ""
+// if it only gets in the way there.
+func (t *Tuner) misjudges(w *learn.Window, at alarm, who *tripped) string {
+	x := policy.Exclusion{Rule: at.rule, Route: t.page(at.page)}
 	here := 0
 	for _, e := range t.st.Exclusions {
 		if e.Route == x.Route {
@@ -539,23 +585,18 @@ func (t *Tuner) considerExclusion(w *learn.Window, f *Filed, done func(bool, str
 	}
 	switch {
 	case x.Route == "":
-		done(false, "the page is gone")
+		return "the page is gone"
 	case slices.Contains(t.base.Exclusions, x) || slices.Contains(t.st.Exclusions, x):
-		done(false, "it is switched off there already")
+		return "it is switched off there already"
 	case here >= maxExcludedPerPage || len(t.st.Exclusions) >= maxExcluded:
-		done(false, fmt.Sprintf("%d attack rules are off there already; the operator can switch off more in the policy file", here))
-	case !real.Some() || real.Clients() < fewVisitors:
-		done(false, fmt.Sprintf("only %d real visitors tripped it there", real.Clients()))
-	case real.Clients() < hitMargin*len(attackers):
-		done(false, fmt.Sprintf("%d attackers tripped it too, against %d real visitors", len(attackers), real.Clients()))
-	default:
-		t.st.Exclusions = append(t.st.Exclusions, x)
-		t.note("", fmt.Sprintf("attack rule %d no longer counts on %s", f.AttackRule, f.Page), "proposed by the AI: "+f.Why)
-		done(true, "")
+		return fmt.Sprintf("%d attack rules are off there already; the operator can switch off more in the policy file", here)
+	case who != nil && who.real.Clients() < hitMargin*len(who.attackers):
+		return fmt.Sprintf("%d attackers set it off too, against %d real visitors", len(who.attackers), who.real.Clients())
+	case who == nil || !who.regulars(w, at.page):
+		return "too few regular visitors set it off there"
 	}
+	return ""
 }
-
-const fewVisitors = 5
 
 // tightQuestion sets questions about stricter rules apart from those about
 // visitors who are refused, so that neither hides the other.
@@ -580,15 +621,15 @@ func (t *Tuner) tryNext(w *learn.Window, now time.Time) map[string]policy.Rule {
 			continue
 		}
 		res := w.Result(key, n.Rule.Rev, n.Born)
-		against := map[uint64]bool{}
+		against := &dissent{}
 		for _, m := range res.Misses {
-			if !m.Soft && m.OK && w.Real(m.Person) && n.Rule.Check(m.F).Kind != "" {
-				against[m.ID] = true
+			if v := n.Rule.Check(m.F); !m.Soft && m.OK && v.Kind != "" {
+				against.add(w, m.Person, m.F, m.T)
 			}
 		}
 		switch {
-		case len(against) > 0:
-			t.dropNext(w, key, l, len(against))
+		case against.all() > 0 || against.newcomers(n.Rule):
+			t.dropNext(w, key, l, against)
 		case res.N >= enoughHits:
 			out[key] = n.Rule
 		case now.Sub(n.Since) >= ban:
@@ -599,11 +640,68 @@ func (t *Tuner) tryNext(w *learn.Window, now time.Time) map[string]policy.Rule {
 	return out
 }
 
-// dropNext ends a trial that real visitors stood against. Code would let a
-// stricter rule pass if only a few people in one place did. For an idea of the
-// AI that isn't good enough: a single one counts. When they are few, they may
-// also be attackers who taught the field badly, so the operator decides.
-func (t *Tuner) dropNext(w *learn.Window, key string, l *Life, against int) {
+// likeCode reports whether a value has signs that attacks are made of. In a
+// field for numbers any few words are suspect, but "all of them" is not code.
+func likeCode(f features.Features) bool {
+	return f.Classes&(policy.Code|features.Paren) != 0
+}
+
+// dissent is the visitors a stricter rule would refuse: for something that
+// could be an attack, or for something harmless.
+type dissent struct {
+	harsh, mild map[uint64]bool // real visitors
+	nets        map[uint64]bool // theirs
+	fresh       learn.Support   // newcomers, who only count for harmless things
+}
+
+// add notes who sent something that the rule doesn't accept.
+func (d *dissent) add(w *learn.Window, p *learn.Person, f features.Features, at time.Time) {
+	if d.harsh == nil {
+		d.harsh, d.mild, d.nets = map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
+	}
+	switch code := likeCode(f); {
+	case p.Bad || p.Hostile():
+	case !w.Real(p):
+		if !code {
+			d.fresh.Add(p, at)
+		}
+	case code:
+		d.harsh[p.ID], d.nets[p.Net] = true, true
+	default:
+		d.mild[p.ID], d.nets[p.Net] = true, true
+	}
+}
+
+// newcomers reports whether enough of them are against a rule. Where words go,
+// two words are the first thing someone new might send. Among numbers it takes
+// more, since scanners try anything there.
+func (d *dissent) newcomers(r policy.Rule) bool {
+	if slices.Contains(r.Types, features.Word) {
+		return d.fresh.Couple()
+	}
+	return d.fresh.Some()
+}
+
+func (d *dissent) all() int {
+	n := len(d.harsh)
+	for id := range d.mild {
+		if !d.harsh[id] {
+			n++
+		}
+	}
+	return n
+}
+
+// few reports whether those who send something else may well be attackers who
+// taught a field badly. Harmless things speak for real people, so of those it
+// takes less to settle that a field is meant for more.
+func few(harsh, mild, all int) bool { return harsh*fewHarsh <= all && mild*fewDoubt <= all }
+
+// dropNext ends a trial that real visitors stood against. A rule that was
+// learned passes if only a few people in one place are against it. For an idea
+// that isn't good enough: a single one counts. When they are few, they may also
+// be attackers who taught the field badly, so the operator decides.
+func (t *Tuner) dropNext(w *learn.Window, key string, l *Life, d *dissent) {
 	n := l.Next
 	l.Next = nil
 	all := 0
@@ -611,50 +709,50 @@ func (t *Tuner) dropNext(w *learn.Window, key string, l *Life, against int) {
 	if re := w.Routes[route]; re != nil && re.Fields[field] != nil {
 		all = re.Fields[field].All.Clients()
 	}
+	against := d.all()
 	why := fmt.Sprintf("%d real visitors send what it would refuse", against)
-	if against*fewDoubt > all {
+	if d.newcomers(n.Rule) {
+		why = "newcomers send what it would refuse"
+	}
+	if d.newcomers(n.Rule) || !few(len(d.harsh), len(d.mild), all) {
 		t.settle(n.Proposal, "refused", why)
 		t.note(key, "kept the rule as it is", why)
 		return
 	}
 	r := n.Rule
 	id := heldID(key + tightQuestion)
-	t.st.Held[id] = &Held{ID: id, Rule: key, Clients: against, Next: &r, Proposal: n.Proposal, Since: t.now(), Last: t.now(),
-		Why: fmt.Sprintf("the AI proposes a stricter rule (%s), but %d of %d visitors send something else; accept only if you think they are attackers", r, against, all)}
+	t.st.Held[id] = &Held{ID: id, Rule: key, Clients: against, Next: &r, Proposal: n.Proposal, Since: t.now(), Last: t.now(), Harmless: len(d.mild), Nets: len(d.nets),
+		Why: fmt.Sprintf("the analyst proposes a stricter rule (%s), but %d of %d visitors send something else; accept only if you think they are attackers", r, against, all)}
 	t.settle(n.Proposal, "waiting for you", why)
 	t.note(key, "waiting for you", why)
 }
 
-// refusals counts the real visitors that rules would have refused last week.
-func (t *Tuner) refusals(w *learn.Window, rules map[string]policy.Rule) (map[string]int, error) {
-	who := map[string]map[uint64]bool{}
+// refusals finds the visitors that rules would have refused last week.
+func (t *Tuner) refusals(w *learn.Window, rules map[string]policy.Rule) (map[string]*dissent, error) {
+	who := map[string]*dissent{}
 	err := t.each(rules, func(key string, r *policy.Rule, e *events.Event, f *events.Field) {
 		p := w.Person(e.Client)
-		if e.Action != "pass" || e.Status >= 400 || p == nil || !w.Real(p) {
+		if e.Action != "pass" || e.Status >= 400 || p == nil {
 			return
 		}
 		if v := r.Check(f.Features); v.Kind != "" && !v.Soft {
 			if who[key] == nil {
-				who[key] = map[uint64]bool{}
+				who[key] = &dissent{}
 			}
-			who[key][p.ID] = true
+			who[key].add(w, p, f.Features, e.T)
 		}
 	})
-	out := map[string]int{}
-	for k, m := range who {
-		out[k] = len(m)
-	}
-	return out, err
+	return who, err
 }
 
-func (t *Tuner) finishTrials(w *learn.Window, tried map[string]policy.Rule, against map[string]int, now time.Time) {
+func (t *Tuner) finishTrials(w *learn.Window, tried map[string]policy.Rule, against map[string]*dissent, now time.Time) {
 	for _, key := range sortedKeys(tried) {
 		l := t.st.Rules[key]
 		if l == nil || l.Next == nil || l.Next.Rule.Rev != tried[key].Rev || t.handsOff(l, now) {
 			continue
 		}
-		if n := against[key]; n > 0 {
-			t.dropNext(w, key, l, n)
+		if d := against[key]; d != nil && (d.all() > 0 || d.newcomers(l.Next.Rule)) {
+			t.dropNext(w, key, l, d)
 			continue
 		}
 		was := l.Rule
@@ -666,7 +764,7 @@ func (t *Tuner) finishTrials(w *learn.Window, tried map[string]policy.Rule, agai
 	}
 }
 
-// takeBack returns to the rule before the AI had it made stricter.
+// takeBack returns to the rule before the analyst had it made stricter.
 func (t *Tuner) takeBack(key string, l *Life, why string) {
 	t.settle(l.Was.Proposal, "refused", why)
 	r := l.Was.Rule
@@ -675,7 +773,7 @@ func (t *Tuner) takeBack(key string, l *Life, why string) {
 	t.note(key, "back to the rule before", why)
 }
 
-// Undo ends a change the AI brought about. It can't propose the same again for
+// Undo ends a change the analyst brought about. It can't propose the same again for
 // two weeks.
 func (t *Tuner) Undo(id string) error {
 	t.mu.Lock()
@@ -707,6 +805,10 @@ func (t *Tuner) Undo(id string) error {
 		t.st.Bait = slices.DeleteFunc(t.st.Bait, func(d string) bool { return d == f.Path })
 	case "retire_bait":
 		t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return d == f.Path })
+		if !t.isBait(f.Path) { // the analyst had added it itself
+			t.st.Bait = append(t.st.Bait, f.Path)
+			t.st.Added[baited(f.Path)] = t.now()
+		}
 	case "temporary":
 		t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return x.Proposal == id })
 	default:
@@ -729,8 +831,8 @@ func (t *Tuner) replace(key string, l *Life, r policy.Rule, why string) {
 
 // sighting is who has sent something that fits a pattern.
 type sighting struct {
-	real     learn.Support
-	suspects map[string]bool
+	honest   int             // visitors nothing speaks against
+	suspects map[uint64]bool // networks of known attackers
 }
 
 // sightings looks for patterns in last week's traffic.
@@ -740,7 +842,7 @@ func (t *Tuner) sightings(w *learn.Window, patterns map[string]policy.Pattern) (
 		return out, nil
 	}
 	for id := range patterns {
-		out[id] = &sighting{suspects: map[string]bool{}}
+		out[id] = &sighting{suspects: map[uint64]bool{}}
 	}
 	err := t.week(func(page string, e *events.Event) {
 		p := w.Person(e.Client)
@@ -752,11 +854,9 @@ func (t *Tuner) sightings(w *learn.Window, patterns map[string]policy.Pattern) (
 			switch {
 			case !fits:
 			case p.Bad || p.Hostile():
-				out[id].suspects[e.Client] = true
-			case w.Real(p):
-				out[id].real.Add(p, e.T)
-			case e.Points >= 5:
-				out[id].suspects[e.Client] = true
+				out[id].suspects[p.Net] = true
+			case w.Real(p) || (e.Action == "pass" && len(e.Rules) == 0):
+				out[id].honest++
 			}
 		}
 	})
@@ -767,10 +867,10 @@ func (t *Tuner) startPatterns(patterns map[string]policy.Pattern, seen map[strin
 	for _, id := range sortedKeys(patterns) {
 		p, s := patterns[id], seen[id]
 		switch {
-		case s.real.Clients() > 0:
-			t.settle(id, "refused", fmt.Sprintf("%d real visitors sent something like it last week", s.real.Clients()))
+		case s.honest > 0:
+			t.settle(id, "refused", "honest visitors sent something like it last week")
 		case len(s.suspects) < suspects:
-			t.settle(id, "refused", fmt.Sprintf("only %d suspect clients sent something like it last week", len(s.suspects)))
+			t.settle(id, "refused", fmt.Sprintf("attackers in only %d networks sent something like it last week", len(s.suspects)))
 		case len(t.st.Temporary) >= maxTemporary:
 			t.settle(id, "refused", "there are too many temporary rules")
 		default:
@@ -781,8 +881,8 @@ func (t *Tuner) startPatterns(patterns map[string]policy.Pattern, seen map[strin
 				}
 			}
 			t.st.Temporary = append(t.st.Temporary, Temporary{Pattern: p, Since: now, Proposal: id, Why: why})
-			t.settle(id, "in force", fmt.Sprintf("seen with %d suspect clients and no real visitor", len(s.suspects)))
-			t.note("pattern|"+p.ID, "temporary rule until "+p.Expires.Format("2 Jan"), "proposed by the AI: "+why)
+			t.settle(id, "in force", fmt.Sprintf("seen with attackers in %d networks and nobody else", len(s.suspects)))
+			t.note("pattern|"+p.ID, "temporary rule until "+p.Expires.Format("2 Jan"), "the analyst: "+why)
 		}
 	}
 }
@@ -790,10 +890,25 @@ func (t *Tuner) startPatterns(patterns map[string]policy.Pattern, seen map[strin
 // watchPatterns ends temporary rules that are over or that hit real visitors,
 // and has the others block after a day.
 func (t *Tuner) watchPatterns(w *learn.Window, now time.Time) {
+	for i := range t.st.Temporary {
+		x := &t.st.Temporary[i]
+		still := map[uint64]bool{}
+		for _, m := range w.Result("pattern|"+x.ID, 0, 0).Misses {
+			if (m.Bad || m.Hostile()) && now.Sub(m.T) <= attackDays {
+				still[m.Net] = true
+			}
+		}
+		// Only those that keep to one page. The rest was meant to end.
+		if x.Page != "" && x.Expires.Sub(now) < day && len(still) >= suspects {
+			x.Expires = now.Add(attackFor * day)
+			t.note("pattern|"+x.ID, "temporary rule until "+x.Expires.Format("2 Jan"), fmt.Sprintf("the attack goes on, from %d networks in three days", len(still)))
+		}
+	}
 	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool {
 		var real learn.Support
 		for _, m := range w.Result("pattern|"+x.ID, 0, 0).Misses {
-			if w.Real(m.Person) {
+			// Of newcomers, only those in whom the attack rules see nothing count.
+			if !m.Bad && !m.Hostile() && (w.Real(m.Person) || m.Clear) {
 				real.Add(m.Person, m.T)
 			}
 		}

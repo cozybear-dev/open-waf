@@ -36,6 +36,8 @@ const (
 	maxOwn     = 60   // new fields one client can add to a route
 	missEach   = 3    // mismatches noted per client, rule and digest
 	missPerNet = 12
+	maxAskers  = 30 // clients noted for an address the app doesn't have
+	others     = -1 // stands for any beyond that
 	digestName = "20060102T15"
 )
 
@@ -55,6 +57,9 @@ type digestHead struct {
 	Start time.Time `json:"start"`
 	// Segments that are counted here, each with every period it has events in.
 	Done map[string][]time.Time `json:"done"`
+	// How many askers for a missing address are noted; 0 in files from when
+	// there could be five and no word of any others.
+	Askers int `json:"askers,omitempty"`
 }
 
 type client struct {
@@ -65,6 +70,7 @@ type client struct {
 	Est     bool     `json:"e,omitempty"`
 	Trusted bool     `json:"t,omitempty"`
 	Bad     bool     `json:"b,omitempty"`
+	Alarm   bool     `json:"alarm,omitempty"` // set off an attack rule
 	Decoys  []string `json:"d,omitempty"`
 
 	// The kinds of risky value it was refused for. Trying one after another is
@@ -88,6 +94,7 @@ type hit struct {
 	Rules []int             `json:"r"`
 	Field string            `json:"f,omitempty"`
 	F     features.Features `json:"v"`
+	T     time.Time         `json:"t,omitzero"`
 }
 
 type seen struct {
@@ -108,10 +115,11 @@ type miss struct {
 	Blocked bool              `json:"b,omitempty"`
 	T       time.Time         `json:"t"`
 	F       features.Features `json:"f"`
+	Clear   bool              `json:"clear,omitempty"` // the attack rules looked at the request too and found nothing
 }
 
 func newDigest(start time.Time) *digest {
-	return &digest{digestHead: digestHead{start, map[string][]time.Time{}}, Routes: map[string]*route{}, Lost: map[string][]int{}, byKey: map[string]int{}, added: map[string]int{}}
+	return &digest{digestHead: digestHead{start, map[string][]time.Time{}, maxAskers}, Routes: map[string]*route{}, Lost: map[string][]int{}, byKey: map[string]int{}, added: map[string]int{}}
 }
 
 func (d *digest) client(e *events.Event) int {
@@ -130,7 +138,7 @@ func accepted(e *events.Event) bool { return e.Action == "pass" && e.Status >= 2
 func (d *digest) add(e *events.Event, shape string) {
 	ci := d.client(e)
 	c := &d.Clients[ci]
-	c.Est, c.Trusted = c.Est || e.Est, c.Trusted || e.Trusted
+	c.Est, c.Trusted, c.Alarm = c.Est || e.Est, c.Trusted || e.Trusted, c.Alarm || len(e.Rules) > 0
 	for _, r := range e.Reasons {
 		if strings.HasPrefix(r, "decoy") {
 			c.Bad = true
@@ -140,7 +148,7 @@ func (d *digest) add(e *events.Event, shape string) {
 		}
 	}
 	ok := accepted(e)
-	if ok {
+	if ok && e.Points < 5 { // attacks that get through don't earn anyone a good name
 		c.OK++
 	}
 	if e.Status == 404 || e.Status == 410 {
@@ -165,7 +173,7 @@ func (d *digest) add(e *events.Event, shape string) {
 	}
 	for _, m := range e.Mis {
 		key := fmt.Sprintf("%s#%d", m.Rule, m.Rev)
-		what := miss{ci, m.Kind, m.Risky, m.Soft, m.Mode, ok, e.Action == "baseline", e.T, culprit(e, m.Rule)}
+		what := miss{ci, m.Kind, m.Risky, m.Soft, m.Mode, ok, e.Action == "baseline", e.T, culprit(e, m.Rule), len(e.Rules) == 0 && (e.Action == "pass" || e.Checked)}
 		if list := r.Misses[key]; d.room(len(list), func(i int) int { return list[i].C }, ci) {
 			r.Misses[key] = append(r.Misses[key], what)
 		}
@@ -173,9 +181,13 @@ func (d *digest) add(e *events.Event, shape string) {
 			c.Tried = append(c.Tried, what.F.Classes)
 		}
 	}
-	if len(e.Rules) > 0 && d.room(len(r.Hits), func(i int) int { return r.Hits[i].C }, ci) {
-		field, f := riskiest(e)
-		r.Hits = append(r.Hits, hit{ci, slices.Compact(slices.Sorted(slices.Values(e.Rules))), field, f})
+	if len(e.Rules) > 0 {
+		rules := slices.Compact(slices.Sorted(slices.Values(e.Rules)))
+		for _, f := range suspicious(e, r) {
+			if d.room(len(r.Hits), func(i int) int { return r.Hits[i].C }, ci) {
+				r.Hits = append(r.Hits, hit{ci, rules, f.Loc + ":" + f.Name, f.Features, e.T})
+			}
+		}
 	}
 	if !teaches {
 		return
@@ -239,16 +251,28 @@ func isText(shape, at string) bool {
 
 func typeBit(t features.Type) uint16 { return 1 << max(0, slices.Index(features.Types, t)) }
 
-// riskiest finds the value that most likely tripped an attack rule.
-func riskiest(e *events.Event) (name string, out features.Features) {
-	for i := range e.Fields {
-		f := &e.Fields[i]
-		if f.Loc != "file" && (out.Type == "" || (f.Risky && !out.Risky) || (f.Risky == out.Risky && f.Len > out.Len)) {
-			name, out = f.Loc+":"+f.Name, f.Features
+// suspicious finds the values that may have tripped an attack rule. Fields that
+// others use as well go first, so that nobody can hide one behind junk.
+func suspicious(e *events.Event, r *route) (out []events.Field) {
+	for _, f := range e.Fields {
+		if f.Loc != "file" {
+			f.Hash = ""
+			out = append(out, f)
 		}
 	}
-	out.Hash = ""
-	return name, out
+	if slices.ContainsFunc(out, func(f events.Field) bool { return f.Risky }) {
+		out = slices.DeleteFunc(out, func(f events.Field) bool { return !f.Risky })
+	}
+	slices.SortStableFunc(out, func(a, b events.Field) int {
+		if d := len(r.Fields[b.Loc+":"+b.Name]) - len(r.Fields[a.Loc+":"+a.Name]); d != 0 {
+			return d
+		}
+		return b.Len - a.Len
+	})
+	if len(out) == 0 {
+		return []events.Field{{}}
+	}
+	return out[:min(len(out), 3)]
 }
 
 // culprit finds the value a mismatch is about: the riskiest, then the longest.
@@ -277,7 +301,7 @@ func (d *digest) lost(at string, ci int) {
 	}
 	if !known && len(d.Lost) >= maxRoutes {
 		for k, who := range d.Lost {
-			if !slices.ContainsFunc(who, func(i int) bool { return d.Clients[i].Est }) {
+			if !slices.ContainsFunc(who, func(i int) bool { return i >= 0 && d.Clients[i].Est }) {
 				delete(d.Lost, k)
 				break
 			}
@@ -286,10 +310,14 @@ func (d *digest) lost(at string, ci int) {
 			return
 		}
 	}
-	if len(l) < 5 {
+	if len(l) < maxAskers {
 		d.Lost[at] = append(l, ci)
-	} else if i := slices.IndexFunc(l, func(i int) bool { return !d.Clients[i].Est }); i >= 0 && d.Clients[ci].Est {
+		return
+	}
+	if i := slices.IndexFunc(l, func(i int) bool { return i >= 0 && !d.Clients[i].Est }); i >= 0 && d.Clients[ci].Est {
 		l[i] = ci
+	} else if l[len(l)-1] != others {
+		d.Lost[at] = append(l, others)
 	}
 }
 
@@ -451,6 +479,7 @@ func (s *Store) load(at time.Time) *digest {
 		return d
 	}
 	d := newDigest(at)
+	d.Askers = 0 // unless the file says so
 	if err := s.read(at, 4, &d.digestHead, &d.Clients, &d.Routes, &d.Lost); err != nil {
 		d = newDigest(at)
 	}

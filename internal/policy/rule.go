@@ -93,16 +93,32 @@ func suspicious(f features.Features) bool {
 		(f.Type == features.Text && (f.Classes&symbols != 0 || (f.Classes&letters != 0 && f.Classes&features.Space != 0)))
 }
 
+// Accepts reports whether a rule for certain kinds of value takes a kind. Where
+// single words go, numbers, dates and codes will do as well.
+func (r *Rule) Accepts(t features.Type) bool {
+	switch t {
+	case features.Bool, features.Int, features.Decimal, features.Date, features.UUID, features.Token:
+		if slices.Contains(r.Types, features.Word) {
+			return true
+		}
+	}
+	return slices.Contains(r.Types, t)
+}
+
+// Code holds the signs that injected code needs and that plain words, names and
+// numbers don't have.
+const Code = features.Risky | features.Equals
+
 func (r *Rule) Check(f features.Features) Verdict {
 	if f.Type == features.Empty || f.Type == features.Secret {
 		return Verdict{}
 	}
 	if len(r.Types) > 0 {
 		switch {
-		case !slices.Contains(r.Types, f.Type):
+		case !r.Accepts(f.Type):
 			// Where only single words go, a few words are unusual, but no more.
 			wordy := slices.Contains(r.Types, features.Word) && !slices.ContainsFunc(r.Types, numeric)
-			return Verdict{Kind: "type", Risky: f.Risky || (!wordy && suspicious(f))}
+			return Verdict{Kind: "type", Risky: f.Classes&Code != 0 || (!wordy && suspicious(f))}
 		case f.Neg && !r.Neg:
 			return Verdict{Kind: "negative"}
 		case r.MaxLen > 0 && f.Len > r.MaxLen:
@@ -116,7 +132,7 @@ func (r *Rule) Check(f features.Features) Verdict {
 	}
 	switch {
 	case extra != 0:
-		return Verdict{Kind: "characters", Risky: extra&features.Risky != 0}
+		return Verdict{Kind: "characters", Risky: extra&Code != 0}
 	case r.MaxLen > 0 && f.Len > r.MaxLen:
 		return Verdict{Kind: "length"}
 	case !r.Free && f.Classes&features.Classes(r.Soft) != 0:

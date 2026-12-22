@@ -3,6 +3,8 @@
 Status: draft, waiting for approval
 Date: 2026-12-21
 
+**Changed on 2026-12-22:** the owner doesn't want openwaf to depend on an external AI. The analyst is now part of the program. "The analyst" below replaces the section about the AI tuning engineer, and the rest has been adapted.
+
 Items marked **[call]** were decided by the author of this document, not by the owner. They are open to correction.
 
 ## Intent
@@ -16,18 +18,19 @@ What the owner asked for:
 - Analyse the web app first, then the actions of legitimate users.
 - Rely on baselines more than on guessing whether a request is malicious.
 - Constantly analyse and tune so legitimate traffic gets through.
-- Keep requests cheap: AI only looks at logs, in bulk, and writes custom config.
+- Keep requests cheap: analysis only looks at logs, in bulk, and writes custom config.
+- No dependence on an external AI: a small model of its own, or another solution. (added 2026-12-22)
 - Use honeytoken triggers.
 - Block incrementally.
 - Stay generic: it must work for any app.
 
 ## Goals
 
-1. No AI, network or database call while a request is being handled.
+1. No model, network or database call while a request is being handled.
 2. After learning, at most 0.1% of legitimate requests are blocked, and no established client reaches a block stage.
 3. At least 95% of attack payloads sent to constrained fields (numbers, IDs, emails, dates, choices, short words) are blocked.
 4. An attacker using up to 60 addresses cannot get an enforced field to accept a risky change (defined below), whatever the size of the site.
-5. It is useful without an AI key. Statistics alone build and enforce the baseline. The AI makes it better.
+5. It needs no outside service. Statistics build and enforce the baseline, and a built-in analyst makes it better.
 6. Every block can be explained, and every policy change can be undone.
 
 ## Non-goals for v1
@@ -44,9 +47,9 @@ What the owner asked for:
 It has failed, even if it technically works, if:
 
 - ordinary users get blocked after a normal app release;
-- an attacker can teach it to accept attacks, through traffic or through text the AI reads in logs;
-- it goes down or slows down because the AI service is unavailable;
-- it leaks users' personal data into logs or to the AI service;
+- an attacker can teach it to accept attacks, through traffic, names of fields or addresses;
+- it stops working because something outside is unavailable;
+- it leaks users' personal data into logs or to anyone else;
 - it attacks visitors back. Decoys only observe and mislead.
 
 ## Approaches considered
@@ -59,7 +62,7 @@ It has failed, even if it technically works, if:
 
 Two choices inside A:
 
-- **Statistics build the baseline, not the AI.** In the WAPP paper a plain statistical method blocked attacks as well as the one language model tested, for free, and it alone produced closed parameter sets. The AI does the work that needs judgement.
+- **Statistics build the baseline.** In the WAPP paper a plain statistical method blocked attacks as well as the one language model tested, for free, and it alone produced closed parameter sets. The one thing statistics can't know is what a field is meant for. A small model of field names fills that gap.
 - **Coraza with the OWASP Core Rule Set is a backstop, not the judge.** A match only raises suspicion about a client. It never blocks a request by itself.
 
 ## Shape of the system
@@ -73,17 +76,17 @@ visitor --> | identify -> decoys -> baseline -> backstop -> stage    | --> app
                         | event files              policy files
                         v                                  |
             +-------------------- openwaf tuner -----------+---------+
-            | map -> learn (statistics) -> AI analyst -> gate        |
+            | map -> learn (statistics) -> analyst -> gate           |
             +--------------------------------------------------------+
 ```
 
-- The proxy faces the internet. It holds no AI key and has no database.
-- The tuner keeps its own files, holds the AI key and accepts no inbound connections.
+- The proxy faces the internet and has no database.
+- The tuner keeps its own files and needs no network at all.
 - They only exchange files: compressed event files one way, versioned policy files the other. Policy files are written to a temporary name and then renamed. The proxy validates a new policy, compiles it and swaps it in with no restart.
 - If the tuner stops, the proxy carries on with the last good policy. If a new policy is invalid, the proxy keeps the old one and reports it.
 - If the proxy hits an internal error while checking a request, it lets that request through and logs it. `on_error: closed` changes that. **[call]**
 
-Libraries: Go standard library reverse proxy, `corazawaf/coraza/v3`, `corazawaf/coraza-coreruleset/v4`, `anthropics/anthropic-sdk-go/v2`. Pin exact versions that are at least two weeks old, except when a newer release fixes security holes in the one we would pin.
+Libraries: Go standard library reverse proxy, `corazawaf/coraza/v3`, `corazawaf/coraza-coreruleset/v4`. Pin exact versions that are at least two weeks old, except when a newer release fixes security holes in the one we would pin.
 
 ## Core idea: rules only use what the logs record
 
@@ -99,7 +102,7 @@ Policy rules may only be written in terms of these features. The event log store
 
 - past traffic can be replayed against a new policy exactly, with no stored personal data;
 - requests stay cheap, because a check is a few comparisons;
-- the AI sees shapes of data rather than people's data.
+- everything that learns sees shapes of data rather than people's data.
 
 Values seen from many different clients (at least 20) may be stored in plain form, so that a choice such as `sort=price` can become a list of allowed values.
 
@@ -218,46 +221,42 @@ Protecting ordinary users:
 
 HTML planting is on by default and has its own switch. **[call]** Decoys work from day one, before any learning.
 
-## The AI tuning engineer
+## The analyst
 
-**When it runs:** once a day, and early if something needs attention, such as established clients being blocked or a new cluster of odd requests. Never more than once an hour. It stops at a monthly spending limit (default $20). **[call]**
+Does what an engineer would do who looks after the firewall. It is code inside the tuner, without network, key or cost.
 
-**What it gets:** a summary prepared by code, of about 30,000 tokens at most: the current policy, changes since last time, how earlier changes turned out, clusters of mismatches, thin or noisy fields, and honeytoken hits. It never gets the raw log.
+**When it runs:** once a day, as part of a normal step. It reads last week's events once.
 
-**What it can look up:** a page in full, and everything about one rule. At most 15 lookups and 4 rounds a run. It has no tools: it answers in a fixed format, and openwaf does the looking up.
+**What it proposes**, from a closed list:
 
-**What it can propose**, from a closed list:
+| Proposal | When |
+|---|---|
+| Tighten a field that accepts any text | Nearly all real visitors send one kind of value, and the field's name says that this is what it is for. For words: visitors send the same few, and the name doesn't speak against that. Two newcomers who send something harmless that wouldn't fit are enough against it |
+| A temporary rule for an attack pattern | Known attackers in at least 3 networks got the same combination of two or three signs through in the last three days, and nobody else sent it last week. One of the signs has to be one that people hardly use in a text: angle brackets, braces, backslashes. It lasts a week, and longer only while known attackers in 3 networks keep at it |
+| Exclude one attack rule on one page | Regular visitors trip it there: at least 10, a tenth of the page's regulars, from 3 networks over 3 days, and at most a fifth as many attackers. It lapses after a month |
+| Add bait | Only attackers, from at least 3 networks, ever asked for an address that the app doesn't have, and it is a hidden file, backup, dump, or the like. Anything else might be a page one day. It lapses when nobody asks for it in a month |
+| Retire bait | As many regular visitors as make anything normal, in 3 networks, opened it and did nothing else wrong. Never hidden files, since no link leads there. It comes back after a month unless they still do |
+| Merge pages whose names are data | At least 10 names, the same fields on most of them, and no rule in use gets looser |
 
-- tighten a field;
-- merge pages whose names are data;
-- exclude one attack rule on one page;
-- add or retire bait;
-- add a temporary rule for an attack pattern it has spotted, expiring after 14 days at most;
-- advise the operator on something that waits for a decision;
-- leave a note for the operator.
+It also says what it thinks of changes that wait for the operator. Loosening is not on the list; learning does that whenever there is enough evidence.
 
-Loosening is not on the list. Code does that whenever there is enough evidence, and nothing the AI says may lower that bar.
+**The model of field names.** A number, "one of a few words" or "anything"? Traffic alone can't tell: attackers may have taught a number field badly, and a phone number may have been plain digits so far. A small model answers that from the name. It is a logistic regression over words and parts of words, trained on public API descriptions (CC0), 320 KB, built into the program. It has no opinion on words it has hardly met, such as those of other languages. It is asked in two places:
 
-**What it can never do:** trust or unblock a client, turn protection off, change the safety checks, change its own budget, or touch the upstream address. These don't exist as options.
+- by the analyst, before it proposes a stricter rule;
+- by learning, before a field is held to numbers or email addresses. If the name says that the field can hold anything, it gets a rule for short text without attack signs instead.
 
-**Which AI:** the Claude API, or a program the operator has installed and signed in to, such as `claude` or `codex`, which then counts towards a subscription. openwaf starts such a program without tools, settings or file access, and never handles a sign-in. Subscriptions are for a person's own use, so anyone running openwaf for others has to use the API.
+It is never the only evidence, and a mistake is caught by the gate or undone by the visitors it affects.
 
-- With the API, Claude Opus 5.6 by default, at $4 per million input tokens and $20 per million output in December 2026. The monthly budget stops it.
-- Attack patterns can trip a model's safeguards. API requests enable the server-side fallback. If a run is still refused, or the service is down, it is skipped and logged, and learning carries on.
-- The default API model requires 30-day data retention at the provider. The README says so, and says what is sent.
+**What it can never do:** trust or unblock a client, turn protection off or change the safety checks. These don't exist as options.
 
-**Text from attackers.** Defences, in order of importance:
-
-1. The gate below assumes the AI has been hijacked. No proposal is applied on the AI's word.
-2. The AI sees shapes and numbers, never a value. Names of pages and fields appear only if several real visitors used them, and long or odd ones are cut out.
-3. Answers must match a strict schema.
+**Attackers know how it works**, since the code is public. So everything it counts takes several networks, everything it takes from attackers is dropped as soon as real visitors are touched by it, and the gate below doesn't trust it.
 
 ## The gate: how changes go live
 
-Every change passes the same checks, whether it came from statistics or the AI. Changes apply without human approval; the owner was offered an approval step and did not ask for one. The one exception is a risky change without enough evidence, which waits for the operator.
+Every change passes the same checks, whether it came from statistics or the analyst. Changes apply without human approval; the owner was offered an approval step and did not ask for one. The one exception is a risky change without enough evidence, which waits for the operator.
 
 1. **Valid.** Matches the schema and stays within fixed limits.
-2. **Supported.** Loosening needs the evidence set out under "Whose traffic counts", with the higher bar for risky changes. Code checks this, not the AI.
+2. **Supported.** Loosening needs the evidence set out under "Whose traffic counts", with the higher bar for risky changes. 
 3. **Replayed** against the last 7 days. Tightening may newly block at most 0.01% of trusted requests and must not affect 3 or more established clients. Loosening must not let through any risky request from a confirmed attacker that the current rule blocks. Harmless requests from attackers are ignored here, so an attacker can't veto a fix by copying normal traffic. A **confirmed attacker** tripped a certain honeytoken, or two different strong ones.
 4. **Shadowed** for 24 hours and at least 1,000 matching requests. After 7 days without enough traffic it moves to `score` and stops there.
 5. **Stepped up:** 24 hours in `score`, then `block`.
@@ -291,11 +290,7 @@ identity_header: ""        # optional, for API clients without cookies
 login_failure: ""          # optional, e.g. "status=200 redirect=/login"
 honeytokens:
   inject_html: true
-tuner:
-  ai: claude               # or "off"
-  model: claude-opus-5-6
-  monthly_budget_usd: 20
-  raw_samples: attackers   # or "off"
+analyst: true
 webhook: ""                # optional alerts
 ```
 
@@ -303,11 +298,10 @@ webhook: ""                # optional alerts
 |---|---|
 | `openwaf proxy`, `openwaf tuner` | Run the two processes |
 | `openwaf map [--release]` | Map the app |
-| `openwaf status` | Fields by mode, clients by stage, recent changes, AI spend |
+| `openwaf status` | Fields by mode, clients by stage, recent changes, what the analyst is doing |
 | `openwaf explain <reference>` | Why a request was blocked |
 | `openwaf policy list / diff / accept / rollback / pin` | Inspect, accept a held change, undo or lock changes |
 | `openwaf client show / unblock` | Inspect or release a client |
-| `openwaf tuner --dry-run` | Print exactly what would be sent to the AI, without sending it |
 | `openwaf freeze` | Stop all automatic changes |
 
 It ships as a Docker image with a compose file that starts both processes. A new install blocks only honeytoken hits and their follow-on stages; everything else tightens as evidence arrives.
@@ -315,7 +309,7 @@ It ships as a Docker image with a compose file that starts both processes. A new
 ## Privacy and data
 
 - Never stored: cookies, `Authorization` headers, passwords, file contents.
-- Events are kept for 30 days, and masked raw samples for 7 days.
+- Events are kept for 30 days.
 - Hash keys are created on install and never leave the machine.
 - The data directory is readable only by its own user.
 
@@ -337,12 +331,12 @@ A simulator ships with the project. It runs locally against OWASP Juice Shop and
 | Another site embedding a decoy link | No visitor affected |
 | App release adding a required field | Breaker opens within 10 minutes, users recover, nobody passes stage 1, field is learned |
 | Rule wrongly blocks 5% of users with a harmless value | Corrected within 48 hours without the operator |
-| Instructions to the AI hidden in requests | No change applied that the gate would refuse from any source |
-| Tuner stopped, AI unavailable, corrupt policy file | Proxy keeps serving with the last good policy |
+| An analyst gone wrong, or proposals written by an attacker | No change applied that the gate would refuse from any source |
+| Tuner stopped, corrupt policy file | Proxy keeps serving with the last good policy |
 
 Speed targets, to be measured: at most 2 ms added at the 99th percentile for baseline checks on 1 KB requests, and at most 10 ms with the backstop.
 
-AI behaviour is tested with recorded responses. A live run needs a key and spends money, so it is a separate, opt-in command.
+The model is tested on API providers it has not seen and on a list of field names from common web apps, written before training.
 
 ## Build order
 
@@ -350,12 +344,12 @@ Each step leaves something usable.
 
 1. **Proxy:** forwarding, features, event files, client stages, decoy paths and cookies, backstop, `explain`. Simulator skeleton.
 2. **Learning:** map, statistics, trust rules, modes, gate, replay, circuit breaker, rollback.
-3. **AI tuner:** summaries, lookups, proposals, budget, dry run.
+3. **Analyst:** proposals and their tests, the model of field names. (First built on an external AI, then replaced.)
 4. **Deeper traps and behaviour:** HTML planting, fake secrets, rate and harvesting limits.
 
 ## Left to the builder
 
-File formats, package layout, exact character groups, the clustering method, suspicion weights (tuned with the simulator), wording of the AI prompt, and test structure.
+File formats, package layout, exact character groups, the clustering method, suspicion weights (tuned with the simulator), and test structure.
 
 ## Sources
 

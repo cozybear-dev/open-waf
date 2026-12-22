@@ -1,0 +1,240 @@
+# Field names from common web apps and what they hold. Written before the model
+# was trained. "any" is free or unpredictable text. Where more than one kind
+# would do no harm, all are listed; the first is the best.
+# WordPress and WooCommerce
+s	any
+p	int
+page_id	int
+cat	int
+paged	int
+orderby	choice
+order	choice
+comment_post_ID	int
+comment_parent	int
+comment	any
+author	any
+email	email
+url	url
+rememberme	any	bool	choice
+redirect_to	url	any
+log	any
+user_login	any
+post_type	choice
+post_title	any
+post_status	choice
+min_price	decimal	int
+max_price	decimal	int
+rating_filter	int
+quantity	int	decimal
+add-to-cart	int
+product_id	int
+variation_id	int
+coupon_code	any
+billing_first_name	any
+billing_last_name	any
+billing_company	any
+billing_country	choice
+billing_address_1	any
+billing_city	any
+billing_state	any
+billing_postcode	any
+billing_phone	any
+billing_email	email
+order_comments	any
+payment_method	choice
+shipping_method	any	choice
+# Shops
+sku	any
+qty	int	decimal
+price	decimal	int
+price_from	decimal	int
+price_to	decimal	int
+currency	choice
+color	any	choice
+size	any	choice
+brand	any	choice
+category	any	choice
+category_id	int
+sort	choice
+sort_by	choice
+sortOrder	choice
+direction	choice
+dir	choice
+page	int
+per_page	int
+pageSize	int
+limit	int
+offset	int
+start	int
+count	int
+in_stock	bool
+on_sale	bool
+gift_message	any
+gift_wrap	bool
+voucher	any
+rating	int	decimal
+review	any
+review_title	any
+delivery_date	date
+weight	decimal	int
+height	decimal	int
+width	decimal	int
+discount	decimal	int
+total	decimal	int
+tax_rate	decimal
+# Accounts and contact
+username	any
+first_name	any
+last_name	any
+firstName	any
+lastname	any
+fname	any
+fullName	any
+name	any
+nickname	any
+middle_initial	any
+birthday	date
+date_of_birth	date
+dob	date
+gender	choice
+age	int
+phone	any
+phone_number	any
+mobile	any
+address	any
+address2	any
+street	any
+city	any
+zip	any
+zipcode	any
+postal_code	any
+state	any
+country	any	choice
+company	any
+job_title	any
+website	url
+email_address	email
+confirm_email	email
+contactEmail	email
+newsletter	bool
+subscribe	bool
+agree	bool
+accept_terms	bool
+remember	bool
+remember_me	bool
+subject	any
+message	any
+msg	any
+body	any
+description	any
+bio	any
+notes	any
+feedback	any
+question	any
+answer	any
+title	any
+content	any
+text	any
+summary	any
+tags	any
+keyword	any
+keywords	any
+q	any
+query	any
+search	any
+term	any
+filter	any
+language	choice
+lang	choice
+locale	choice
+timezone	any	choice
+tz	any	choice
+theme	choice
+format	choice
+view	choice
+mode	choice
+type	choice
+status	choice
+action	choice
+tab	choice
+step	int	choice
+# Bookings and calendars
+checkin	date
+checkout	date
+check_in_date	date
+start_date	date
+end_date	date
+startDate	date
+endDate	date
+date_from	date
+date_to	date
+date	date
+from	any	date
+to	any	date
+created_at	date
+updated_after	date
+adults	int
+children	int
+guests	int
+rooms	int
+nights	int
+year	int
+month	int
+day	int
+hour	int
+duration	int	decimal
+# Maps
+lat	decimal
+lng	decimal
+latitude	decimal
+longitude	decimal
+radius	decimal	int
+zoom	int	decimal
+# Work and content
+id	int	uuid	any
+user_id	int	uuid	any
+userId	int	uuid	any
+order_id	int	uuid	any
+uuid	uuid
+project_uuid	uuid
+parent_id	int	uuid	any
+assignee	any
+priority	choice	int
+due_date	date
+is_public	bool
+is_active	bool
+enabled	bool
+visible	bool
+archived	bool
+has_children	bool
+include_deleted	bool
+amount	decimal	int
+quantity_ordered	int
+position	int
+index	int
+version	any	int
+callback_url	url
+image_url	url
+avatar_url	url
+return_url	url	any
+next	any	url
+ref	any
+utm_source	any
+utm_campaign	any
+code	any
+reference	any
+invoice_number	any
+account_number	any
+vat_number	any
+serial_number	any
+file_name	any
+path	any
+user.email	email
+user.name	any
+items[].quantity	int	decimal
+items[].price	decimal	int
+items[].sku	any
+address.city	any
+address.zip	any
+profile.birthDate	date
+settings.notifications.enabled	bool

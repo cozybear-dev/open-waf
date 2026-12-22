@@ -16,15 +16,11 @@ import (
 type Request struct {
 	Op  string `json:"op"` // sync or unblock
 	Key string `json:"key,omitempty"`
-
-	Data json.RawMessage `json:"data,omitempty"`
 }
 
 type Response struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
-
-	Data json.RawMessage `json:"data,omitempty"`
 }
 
 func put(path string, v any) error {

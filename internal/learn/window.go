@@ -1,6 +1,7 @@
 package learn
 
 import (
+	"maps"
 	"math/bits"
 	"slices"
 	"strconv"
@@ -24,8 +25,11 @@ const (
 	ownNames    = 5       // names under one path that one client can add
 	triedMany   = 3       // kinds of risky value that make a refused client an attacker
 	maxPeople   = 400_000 // beyond this, a shorter time has to do
-	maxHits     = 50_000
+	maxLost     = 100_000
+	maxPeers    = 20 // networks noted for an address
 )
+
+var maxHits = 50_000 // the newest are kept
 
 // Support is the evidence that something is normal: who did it, and when.
 type Support struct {
@@ -147,6 +151,7 @@ type Person struct {
 	Est     bool
 	Trusted bool
 	Bad     bool
+	Alarm   bool // set off an attack rule
 	Decoys  []string
 	Tried   []features.Classes
 }
@@ -175,6 +180,7 @@ type Miss struct {
 	Blocked bool
 	T       time.Time
 	F       features.Features
+	Clear   bool // the attack rules found nothing in the request
 }
 
 // Hit is a request that tripped attack rules.
@@ -184,6 +190,14 @@ type Hit struct {
 	Rules []int
 	Field string
 	F     features.Features
+	T     time.Time
+}
+
+// asked is who wanted an address the app doesn't have.
+type asked struct {
+	attackers []uint64 // networks, a few of them
+	others    bool     // someone nothing is known against
+	real      bool     // a real visitor
 }
 
 // Names is how many different names real visitors use under a path.
@@ -206,6 +220,8 @@ type Window struct {
 	Bait     map[string]int   // visitors caught, by path
 
 	visited map[string]bool // addresses, in lower case, that real visitors asked for
+	lost    map[string]*asked
+	fooled  map[string]*Support // those who used the app in earnest, opened this bait and did nothing else wrong
 	people  map[uint64]*Person
 	addrOK  map[uint64]int // good requests by address
 	counts  map[string]map[int]int
@@ -232,7 +248,7 @@ func (w *Window) Person(key string) *Person { return w.people[id(key)] }
 
 // Window reads the evidence as of now.
 func (s *Store) Window(now time.Time) (*Window, error) {
-	w := &Window{Routes: map[string]*RouteEvidence{}, Names: map[string]Names{}, Bait: map[string]int{}, visited: map[string]bool{}, people: map[uint64]*Person{}, addrOK: map[uint64]int{}, counts: map[string]map[int]int{}, misses: map[string][]Miss{}}
+	w := &Window{Routes: map[string]*RouteEvidence{}, Names: map[string]Names{}, Bait: map[string]int{}, visited: map[string]bool{}, lost: map[string]*asked{}, fooled: map[string]*Support{}, people: map[uint64]*Person{}, addrOK: map[uint64]int{}, counts: map[string]map[int]int{}, misses: map[string][]Miss{}}
 	all := slices.SortedFunc(slices.Values(s.periods()), time.Time.Compare)
 	all = slices.DeleteFunc(all, func(at time.Time) bool { return now.Sub(at) > keep || at.After(now) })
 
@@ -257,7 +273,7 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 			}
 			p.OK += c.OK
 			w.addrOK[p.Addr] += c.OK
-			p.Est, p.Trusted, p.Bad = p.Est || c.Est, p.Trusted || c.Trusted, p.Bad || c.Bad
+			p.Est, p.Trusted, p.Bad, p.Alarm = p.Est || c.Est, p.Trusted || c.Trusted, p.Bad || c.Bad, p.Alarm || c.Alarm
 			for _, d := range c.Decoys {
 				if !slices.Contains(p.Decoys, d) {
 					p.Decoys = append(p.Decoys, d)
@@ -280,6 +296,18 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 		for _, d := range p.Decoys {
 			if at, ok := strings.CutPrefix(d, "decoy:"); ok {
 				w.Bait[at]++
+				if len(p.Decoys) == 1 && !p.Hostile() && (p.Est || (p.OK >= busyClient && !p.Alarm)) {
+					support(w.fooled, at).add(p, now, now)
+				}
+			}
+		}
+	}
+	// Regulars of several networks in the same trap were led there. That is no
+	// reason not to listen to them.
+	for _, p := range w.people {
+		if len(p.Decoys) == 1 && p.Est && !p.Hostile() {
+			if at, ok := strings.CutPrefix(p.Decoys[0], "decoy:"); ok && w.Astray(at) > 0 {
+				p.Bad = false
 			}
 		}
 	}
@@ -361,7 +389,13 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 	s.collapse = w.Collapse
 
 	canon := policy.NewCollapser(w.Collapse)
-	err = s.each(all, func(d *digest) { w.count(d, canon, now) })
+	err = s.each(all, func(d *digest) {
+		w.count(d, canon, now)
+		if n := len(w.Hits); n > 2*maxHits { // the oldest matter least
+			w.Hits = slices.Clone(w.Hits[n-maxHits:])
+		}
+	})
+	w.Hits = w.Hits[max(0, len(w.Hits)-maxHits):]
 	return w, err
 }
 
@@ -376,6 +410,7 @@ func span(start time.Time, h uint8) (time.Time, time.Time) {
 func (s *Store) each(all []time.Time, fn func(*digest)) error {
 	for _, at := range all {
 		d := newDigest(at)
+		d.Askers = 0 // unless the file says so
 		if s.read(at, 4, &d.digestHead, &d.Clients, &d.Routes, &d.Lost) == nil {
 			fn(d)
 		}
@@ -390,28 +425,49 @@ func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
 	}
 	for at, who := range d.Lost {
 		at = strings.ToLower(canon.Apply(at))
-		if w.visited[at] {
-			continue
+		a := w.lost[at]
+		if a == nil {
+			if len(w.lost) >= maxLost {
+				continue
+			}
+			a = &asked{}
+			w.lost[at] = a
+		}
+		if d.Askers == 0 && len(who) >= 5 {
+			a.others = true
 		}
 		for _, ci := range who {
-			if p := people[ci]; p != nil && w.Real(p) {
+			if ci == others {
+				a.others = true
+				continue
+			}
+			switch p := people[ci]; {
+			case p == nil:
+			case p.Bad || p.Hostile():
+				if len(a.attackers) < maxPeers && !slices.Contains(a.attackers, p.Net) {
+					a.attackers = append(a.attackers, p.Net)
+				}
+			case w.Real(p):
 				w.visited[at] = true
-				break
+				a.real = true
+			default:
+				a.others = true
 			}
 		}
 	}
 	teaches := !d.Start.Add(Period).After(now.Add(-settle))
-	for name, r := range d.Routes {
+	for _, name := range slices.Sorted(maps.Keys(d.Routes)) {
+		r := d.Routes[name]
 		method, shape, _ := strings.Cut(name, " ")
 		name = method + " " + canon.Apply(shape)
 		for _, h := range r.Hits {
-			if p := people[h.C]; p != nil && len(w.Hits) < maxHits {
-				w.Hits = append(w.Hits, Hit{name, p, h.Rules, h.Field, h.F})
+			if p := people[h.C]; p != nil {
+				w.Hits = append(w.Hits, Hit{name, p, h.Rules, h.Field, h.F, h.T})
 			}
 		}
-		if at := strings.ToLower(strings.TrimPrefix(name, method+" ")); r.Page && !w.visited[at] {
+		if at := strings.ToLower(strings.TrimPrefix(name, method+" ")); !w.visited[at] {
 			for ci := range r.Clients {
-				if p := people[ci]; p != nil && p.Clean() {
+				if p := people[ci]; p != nil && w.Real(p) {
 					w.visited[at] = true
 					break
 				}
@@ -429,7 +485,7 @@ func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
 		for key, list := range r.Misses {
 			for _, m := range list {
 				if p := people[m.C]; p != nil {
-					w.misses[key] = append(w.misses[key], Miss{p, m.Kind, m.Risky, m.Soft, m.Mode, m.OK, m.Blocked, m.T, m.F})
+					w.misses[key] = append(w.misses[key], Miss{p, m.Kind, m.Risky, m.Soft, m.Mode, m.OK, m.Blocked, m.T, m.F, m.Clear})
 				}
 			}
 		}
@@ -524,6 +580,39 @@ func (e *Evidence) add(p *Person, s *seen, from, to time.Time) {
 func (w *Window) Visited(shape string) bool {
 	return w.visited[strings.ToLower(policy.NewCollapser(w.Collapse).Apply(shape))]
 }
+
+// OnlyAttackers lists the addresses the app doesn't have and that nobody asked
+// for but attackers, with the number of networks they came from.
+func (w *Window) OnlyAttackers() map[string]int {
+	out := map[string]int{}
+	for at, a := range w.lost {
+		if len(a.attackers) >= minNetworks && !a.others && !a.real && !w.visited[at] && w.fooled[at] == nil {
+			out[at] = len(a.attackers)
+		}
+	}
+	return out
+}
+
+// Astray counts the regular visitors of several networks that bait catches,
+// because a link is broken or a program of theirs asks for it. Requests that weren't taken for a
+// visitor's own doing don't count, since those cost nobody anything.
+func (w *Window) Astray(path string) int {
+	s := w.fooled[strings.ToLower(path)]
+	if s == nil || s.EstablishedNets() < fewRegulars || strings.Contains(path, "/.") {
+		return 0 // no link leads to a hidden file, so whoever opens one means it
+	}
+	return s.Established()
+}
+
+// Fooled reports whether bait catches people who have done nothing else wrong,
+// newcomers included.
+func (w *Window) Fooled(path string) bool {
+	s := w.fooled[strings.ToLower(path)]
+	return s != nil && s.Nets() >= minNetworks
+}
+
+// Span is the time between the first and the last sign of something.
+func (s *Support) Span() time.Duration { return s.last.Sub(s.first) }
 
 // Result returns how a revision of a rule has done, counting requests from the
 // policy version it first appeared in.

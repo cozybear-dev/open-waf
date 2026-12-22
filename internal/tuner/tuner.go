@@ -252,7 +252,7 @@ type Status struct {
 	Log      []Change
 
 	Proposals []Filed
-	Notes     []Note
+	Looked    time.Time // when the analyst last did
 	Temporary []Temporary
 }
 
@@ -264,7 +264,7 @@ func (t *Tuner) Status() Status {
 
 func (s *state) status(version int) Status {
 	out := Status{Version: version, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Rules: map[string]Life{}, Log: slices.Clone(s.Log),
-		Proposals: slices.Clone(s.Proposals), Notes: slices.Clone(s.Notes), Temporary: slices.Clone(s.Temporary)}
+		Proposals: slices.Clone(s.Proposals), Looked: s.Looked, Temporary: slices.Clone(s.Temporary)}
 	for k, l := range s.Rules {
 		out.Rules[k] = *l
 	}
@@ -299,7 +299,10 @@ func (t *Tuner) Accept(id string) error {
 	if l := t.st.Rules[h.Rule]; l != nil {
 		if h.Next != nil {
 			t.settle(h.Proposal, "in force", "accepted by the operator")
+			was := l.Rule
+			was.Next = nil
 			t.replace(h.Rule, l, *h.Next, "accepted by the operator")
+			l.Was = &Undoable{Rule: was, Proposal: h.Proposal, Accepted: true}
 		} else if len(h.Values) > 0 {
 			t.accept(h.Rule, l, h.Values, "accepted by the operator")
 		} else {
@@ -374,7 +377,7 @@ func (t *Tuner) Rollback(version int) error {
 	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return !hasPattern(then, x.ID) })
 	for i := range t.st.Proposals {
 		// What was in force before that version stays so.
-		if f := &t.st.Proposals[i]; f.Done.IsZero() || (f.Status == "in force" && f.Kind != "note" && f.Kind != "advise" && !t.inForce(*f)) {
+		if f := &t.st.Proposals[i]; f.Done.IsZero() || (f.Status == "in force" && !t.inForce(*f)) {
 			t.settle(f.ID, "refused", "undone by the operator")
 		}
 	}
@@ -382,7 +385,7 @@ func (t *Tuner) Rollback(version int) error {
 	return t.publish()
 }
 
-// inForce reports whether a change the AI brought about still stands.
+// inForce reports whether a change the analyst brought about still stands.
 func (t *Tuner) inForce(f Filed) bool {
 	switch f.Kind {
 	case "tighten":
@@ -448,13 +451,6 @@ func (t *Tuner) command(req control.Request) control.Response {
 		err = t.Undo(req.Key)
 	case "pin", "unpin":
 		err = t.Pin(req.Key, req.Op == "pin")
-	case "propose":
-		var ps []Proposal
-		if err = json.Unmarshal(req.Data, &ps); err != nil {
-			break
-		}
-		out, _ := json.Marshal(t.Propose(ps))
-		return control.Response{OK: true, Data: out}
 	case "freeze", "unfreeze":
 		err = t.Freeze(req.Op == "freeze")
 	default:

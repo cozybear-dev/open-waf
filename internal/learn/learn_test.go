@@ -583,3 +583,176 @@ func TestResultsOfARule(t *testing.T) {
 		t.Error("misses of an older version of the rule counted")
 	}
 }
+
+func (b *bench) lost(p who, path string, reasons ...string) {
+	e := b.send(p, "GET", path)
+	e.Status, e.Reasons = 404, reasons
+	b.write(e)
+}
+
+func TestAddressesOnlyAttackersAskFor(t *testing.T) {
+	b := newBench(t)
+	attacker := func(n int) who { return person(1000+n, 1) }
+	for n := range 40 {
+		for _, p := range []string{"/x.zip", "/y.zip"} {
+			b.lost(attacker(n), p)
+		}
+		if n < 4 {
+			b.lost(attacker(n), "/z.zip")
+			b.lost(attacker(n), "/a.zip")
+		}
+		if n < 2 {
+			b.lost(attacker(n), "/two.zip")
+		}
+	}
+	b.lost(person(5, 1), "/z.zip") // a stranger
+	b.lost(person(6, 1), "/y.zip") // the 41st to ask, so not noted by name
+	regular := person(7, 1)
+	regular.est = true
+	b.lost(regular, "/y.zip") // but regulars always are
+	for n := range 40 {
+		b.lost(attacker(n), "/.env", "decoy:/.env")
+	}
+	w := b.window()
+	got := w.OnlyAttackers()
+	if len(got) != 1 || got["/a.zip"] != 4 {
+		t.Errorf("%v", got) // x.zip had more askers than are noted, so someone else may be among them
+	}
+	if !w.Visited("/y.zip") {
+		t.Error("a regular was overlooked")
+	}
+}
+
+func TestRegularsLedIntoATrap(t *testing.T) {
+	b := newBench(t)
+	regular := func(n int) who { p := person(n, 1); p.est = true; return p }
+	for n := range 3 {
+		b.browse(regular(n))
+		b.lost(regular(n), "/old-page", "decoy:/old-page")
+	}
+	for n := range 2 {
+		b.browse(regular(10 + n))
+		b.lost(regular(10+n), "/admin.bak", "decoy:/admin.bak")
+	}
+	b.browse(regular(20))
+	b.lost(regular(20), "/old-page", "decoy:/old-page")
+	b.lost(regular(20), "/.env", "decoy:/.env")
+	w := b.window()
+	for n := range 3 {
+		b.browse(regular(30 + n))
+		b.lost(regular(30+n), "/.git/x", "decoy:/.git/x")
+		b.browse(regular(40 + n))
+		b.lost(regular(40+n), "/dump.sql") // asked for by another website on their behalf
+	}
+	w = b.window()
+	if w.Astray("/.git/x") > 0 || w.Astray("/dump.sql") > 0 || !w.Person(regular(30).key).Bad {
+		t.Error("hidden files and other people's links are no reason to retire bait")
+	}
+	if a, b, c := w.Astray("/old-page"), w.Astray("/admin.bak"), w.Astray("/.env"); a != 3 || b != 0 || c != 0 {
+		t.Errorf("old-page %d, admin.bak %d, .env %d", a, b, c)
+	}
+	for n, bad := range map[int]bool{0: false, 10: true, 20: true} {
+		if p := w.Person(regular(n).key); p.Bad != bad {
+			t.Errorf("regular %d counts as an attacker: %t", n, p.Bad)
+		}
+	}
+	if got := w.OnlyAttackers(); len(got) != 0 {
+		t.Errorf("a trap for regulars would come back: %v", got)
+	}
+}
+
+func TestAddressesThatOnlyRedirectAreInUse(t *testing.T) {
+	b := newBench(t)
+	for n := range 5 {
+		p := person(n, 1)
+		b.browse(p)
+		e := b.send(p, "POST", "/cart/add")
+		e.Status = 303
+		b.write(e)
+		a := person(1000+n, 1)
+		b.lost(a, "/cart/add")
+		b.lost(a, "/.env", "decoy:/.env")
+	}
+	if w := b.window(); !w.Visited("/cart/add") || w.OnlyAttackers()["/cart/add"] != 0 || w.OnlyAttackers()["/.env"] != 5 {
+		t.Errorf("%v", w.OnlyAttackers())
+	}
+}
+
+func TestAttacksEarnNobodyAGoodName(t *testing.T) {
+	b := newBench(t)
+	a, h := person(1, 1), person(2, 1)
+	for range 30 {
+		e := b.send(a, "POST", "/c", "form:text", "${x}")
+		e.Rules, e.Points = []int{944150}, 5
+		b.write(e, b.send(h, "POST", "/c", "form:text", "hello"))
+	}
+	w := b.window()
+	if p := w.Person(a.key); p == nil || w.Real(p) {
+		t.Errorf("thirty attacks make a real visitor: %+v", p)
+	}
+	if !w.Real(w.Person(h.key)) {
+		t.Error("an honest visitor doesn't count")
+	}
+}
+
+func TestTheAttackedFieldIsNoted(t *testing.T) {
+	field := func(name, value string) events.Field {
+		return events.Field{Loc: "form", Name: name, Features: ex.Extract(name, value)}
+	}
+	r := &route{Fields: map[string]map[int]*seen{"form:text": {1: {}, 2: {}, 3: {}}}}
+	e := &events.Event{Fields: []events.Field{field("ok", "fine"), field("text", "${x}")}}
+	for i := range 10 {
+		e.Fields = append(e.Fields, field(fmt.Sprintf("junk%c", 'a'+i), "<"+strings.Repeat("x", 100+i)+">"))
+	}
+	got := suspicious(e, r)
+	if len(got) != 3 || got[0].Name != "text" || got[0].Hash != "" || !got[1].Risky {
+		t.Errorf("%+v", got)
+	}
+	if got := suspicious(&events.Event{}, r); len(got) != 1 || got[0].Name != "" {
+		t.Errorf("no fields: %+v", got)
+	}
+}
+
+func TestOldListsOfAskersMayBeIncomplete(t *testing.T) {
+	b := newBench(t)
+	for n := range 5 {
+		b.lost(person(n, 1), "/x.zip")
+		b.lost(person(n, 1), "/.env", "decoy:/.env")
+	}
+	if got := b.window().OnlyAttackers(); got["/x.zip"] != 5 {
+		t.Fatalf("setup: %v", got)
+	}
+	// The same file, but as an earlier version wrote it.
+	at := b.store.periods()[0]
+	d := b.store.load(at)
+	d.Askers = 0
+	if err := b.store.save(d); err != nil {
+		t.Fatal(err)
+	}
+	b.open()
+	w, err := b.store.Window(b.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := w.OnlyAttackers(); len(got) != 0 {
+		t.Errorf("there may have been others: %v", got)
+	}
+}
+
+func TestTheNewestHitsAreKept(t *testing.T) {
+	defer func(n int) { maxHits = n }(maxHits)
+	maxHits = 10
+	b := newBench(t)
+	for i := range 8 {
+		for n := range 4 {
+			e := b.send(person(100*i+n, 1), "POST", "/c", "form:text", "<x>")
+			e.Rules = []int{i + 1}
+			b.write(e)
+		}
+		b.pass(6 * time.Hour)
+	}
+	w := b.window()
+	if len(w.Hits) != 10 || w.Hits[9].Rules[0] != 8 || w.Hits[0].Rules[0] < 5 {
+		t.Errorf("%d hits, the last of rule %v", len(w.Hits), w.Hits[len(w.Hits)-1].Rules)
+	}
+}

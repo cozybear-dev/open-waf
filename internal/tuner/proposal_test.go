@@ -43,7 +43,11 @@ func (s *site) send(n int, method, path, field, value string, rules ...int) int 
 		for _, m := range e.Mis {
 			if m.Mode == policy.Block {
 				e.Action, e.Status = "baseline", 403
+				e.Checked = e.Checked || m.Kind == "pattern"
 			}
+		}
+		if e.Status == 403 && !e.Checked { // the attack rules don't get to see it
+			e.Rules, e.Points = nil, 0
 		}
 	}
 	s.w.Write(e)
@@ -144,8 +148,7 @@ func TestTighteningThatWouldHurt(t *testing.T) {
 	}
 }
 
-// Attackers taught a field to accept anything. The AI sees that it can't be
-// right; the operator decides.
+// Attackers taught a field to accept anything. The operator decides about them.
 func TestAPoisonedFieldIsHeldForTheOperator(t *testing.T) {
 	s := newSite(t)
 	for range 7 * 4 {
@@ -190,7 +193,7 @@ func TestAPoisonedFieldIsHeldForTheOperator(t *testing.T) {
 
 func TestExcludeAnAttackRule(t *testing.T) {
 	s := newSite(t)
-	s.market(2)
+	s.market(4)
 	good := s.propose(Proposal{Kind: "exclude", Page: "POST /comments", AttackRule: 942100})
 	bad := s.propose(Proposal{Kind: "exclude", Page: "POST /comments", AttackRule: 944150})
 	never := s.propose(Proposal{Kind: "exclude", Page: "POST /comments", AttackRule: 941100})
@@ -226,13 +229,27 @@ func TestBait(t *testing.T) {
 	good := s.propose(Proposal{Kind: "add_bait", Path: "/list-admin"})
 	page := s.propose(Proposal{Kind: "add_bait", Path: "/List"})
 	early := s.propose(Proposal{Kind: "retire_bait", Path: "/dump.sql"})
-	for n := range 3 { // the owner's monitoring asks for it
-		s.w.Write(events.Event{T: s.now, Ref: events.NewRef(s.now), Client: fmt.Sprintf("c_%016x", n+1), Addr: fmt.Sprintf("a_%016x", n+1), Net: fmt.Sprintf("n_%016x", n/2+1),
-			Est: true, Action: "pass", Method: "GET", Route: "/server-status", Status: 404})
+	for n := range 3 { // too few to settle it
+		s.asks(60+2*n, "/backup.sql", true, "decoy:/backup.sql")
 	}
+	for n := range 6 { // a link in a newsletter leads there
+		s.asks(2*n, "/server-status", true, "decoy:/server-status")
+		s.asks(20+2*n, "/.git/config", true, "decoy:/.git/config") // no link leads there
+		s.asks(40+2*n, "/dump.sql", true)                          // embedded in someone else's website, so not their doing
+	}
+	s.asks(1, "/wp-login.php", true, "decoy:/wp-login.php") // someone curious
 	s.step(time.Hour)
 	gone := s.propose(Proposal{Kind: "retire_bait", Path: "/server-status"})
+	var keep []Filed
+	for _, p := range []string{"/wp-login.php", "/.git/config", "/dump.sql", "/backup.sql"} {
+		keep = append(keep, s.propose(Proposal{Kind: "retire_bait", Path: p}))
+	}
 	s.step(time.Hour)
+	for _, p := range keep {
+		if got := s.outcome(p.ID); p.ID != "" && got.Status != "refused" {
+			t.Errorf("that is no reason to retire bait: %+v", got)
+		}
+	}
 	if got := s.outcome(early.ID); got.Status != "refused" {
 		t.Errorf("good bait retired without a reason: %+v", got)
 	}
@@ -284,7 +301,7 @@ func TestTemporaryRule(t *testing.T) {
 	s := newSite(t)
 	s.market(2)
 	p := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"dollar", "brace"}, Days: 10})
-	hurts := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"semicolon"}, Days: 10})
+	hurts := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"angle"}, Days: 10})
 	nobody := s.propose(Proposal{Kind: "temporary", Signs: []string{"backslash", "percent"}, Days: 10})
 	s.step(time.Hour)
 	if s.outcome(p.ID).Status != "in force" || s.outcome(hurts.ID).Status != "refused" || s.outcome(nobody.ID).Status != "refused" {
@@ -323,24 +340,6 @@ func TestMergePages(t *testing.T) {
 	}
 }
 
-func TestAdviceAndNotes(t *testing.T) {
-	s := settled(t)
-	s.days(1, 200, 2, quoteFor(60))
-	id := s.tuner.Status().Held[0].ID
-	s.propose(Proposal{Kind: "advise", Held: id, Verdict: "accept"})
-	if h := s.tuner.Status().Held; len(h) != 1 || h[0].Advice != "accept" || h[0].AdviceWhy != "test" {
-		t.Errorf("%+v", h)
-	}
-	if s.visit(1, "a&b") != 403 {
-		t.Error("advice alone changed the rule")
-	}
-	s.tuner.Propose([]Proposal{{Kind: "note", Why: "look at \x1b[31mthis\x00\n" + strings.Repeat("x", 5000)}})
-	st := s.tuner.Status()
-	if n := st.Notes[len(st.Notes)-1].Text; strings.ContainsAny(n, "\x1b\x00") || len(n) > 600 || !strings.Contains(n, "this") {
-		t.Errorf("%q", n)
-	}
-}
-
 func TestLimitsOnProposals(t *testing.T) {
 	s := newSite(t)
 	s.market(1)
@@ -358,7 +357,7 @@ func TestLimitsOnProposals(t *testing.T) {
 		t.Errorf("%d proposals taken at once", n)
 	}
 	for _, p := range []Proposal{{Kind: "trust_client"}, {Kind: ""}, {Kind: "tighten", Rule: "GET /nothing|query:x", Types: []string{"int"}}, {Kind: "tighten", Rule: "GET /list|params", Types: []string{"int"}},
-		{Kind: "tighten", Rule: sorting, Types: []string{"text"}}, {Kind: "tighten", Rule: sorting}, {Kind: "exclude", Page: "POST /comments"}, {Kind: "advise", Held: "x", Verdict: "accept"}} {
+		{Kind: "tighten", Rule: sorting, Types: []string{"text"}}, {Kind: "tighten", Rule: sorting}, {Kind: "exclude", Page: "POST /comments"}} {
 		if f := s.propose(p); f.Status != "refused" {
 			t.Errorf("%+v: %+v", p, f)
 		}
@@ -369,52 +368,7 @@ func TestLimitsOnProposals(t *testing.T) {
 	}
 }
 
-func TestReport(t *testing.T) {
-	s := newSite(t)
-	s.market(4)
-	b, err := os.ReadFile(filepath.Join(s.cfg.DataDir, "tuner", "report.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var r Report
-	if err := json.Unmarshal(b, &r); err != nil {
-		t.Fatal(err)
-	}
-	var sort *FieldReport
-	for _, p := range r.Pages {
-		for i, f := range p.Fields {
-			if p.Name+"|"+f.Name == sorting {
-				sort = &p.Fields[i]
-			}
-		}
-	}
-	if sort == nil || sort.Visitors < 100 || sort.Kinds["word"] < 100 || sort.Mode == "" {
-		t.Errorf("%+v", sort)
-	}
-	real, attackers := 0, 0
-	for _, h := range r.Hits {
-		if h.Page == "POST /comments" {
-			if h.Rule == 942100 {
-				real = h.Real
-			} else if h.Rule == 944150 {
-				attackers = h.Attackers
-			}
-		}
-	}
-	if real < 10 || attackers != 8 {
-		t.Errorf("hits: %+v", r.Hits)
-	}
-	if len(r.Bait) == 0 || r.Bait[0].Path != "/.env" || r.Bait[0].Caught != 8 {
-		t.Errorf("bait: %+v", r.Bait)
-	}
-	for _, private := range []string{"great, thanks", "jndi", "c_0000"} {
-		if strings.Contains(string(b), private) {
-			t.Errorf("%q is in the report", private)
-		}
-	}
-}
-
-// The AI wants pages merged so that a careless page loosens a careful one.
+// A merge by which a careless page would loosen a careful one.
 func TestMergingMustNotOpenAField(t *testing.T) {
 	s := newSite(t)
 	for range 7 * 4 {
@@ -506,9 +460,9 @@ func TestATightRuleIsTakenBack(t *testing.T) {
 	}
 }
 
-func TestTheOperatorCanUndoTheAI(t *testing.T) {
+func TestTheOperatorCanUndoAProposal(t *testing.T) {
 	s := newSite(t)
-	s.market(2)
+	s.market(4)
 	before := s.pol.Current().Version
 	x := s.propose(Proposal{Kind: "exclude", Page: "POST /comments", AttackRule: 942100})
 	b := s.propose(Proposal{Kind: "add_bait", Path: "/list-admin"})
@@ -534,7 +488,7 @@ func TestTheOperatorCanUndoTheAI(t *testing.T) {
 		t.Error("undid something that wasn't in force")
 	}
 	if again := s.propose(Proposal{Kind: "add_bait", Path: "/list-admin"}); again.Status != "refused" {
-		t.Errorf("the AI may do right away what the operator has undone: %+v", again)
+		t.Errorf("the analyst may do right away what the operator has undone: %+v", again)
 	}
 	s.propose(Proposal{Kind: "exclude", Page: "POST /comments", AttackRule: 942100, Days: 1})
 	s.propose(Proposal{Kind: "add_bait", Path: "/list-secret"})
@@ -555,7 +509,7 @@ func TestTheOperatorCanUndoTheAI(t *testing.T) {
 
 func TestHandEditsOfThePolicyStay(t *testing.T) {
 	s := newSite(t)
-	s.market(2)
+	s.market(4)
 	s.propose(Proposal{Kind: "exclude", Page: "POST /comments", AttackRule: 942100})
 	s.step(time.Hour)
 	path := filepath.Join(s.cfg.DataDir, "policy", "current.json")
@@ -576,7 +530,7 @@ func TestHandEditsOfThePolicyStay(t *testing.T) {
 }
 
 // Two questions about the same rule are two questions.
-func TestAnAIQuestionDoesNotHideAnother(t *testing.T) {
+func TestOneQuestionDoesNotHideAnother(t *testing.T) {
 	s := settled(t)
 	s.days(1, 200, 2, quoteFor(60))
 	first := s.tuner.Status().Held
@@ -601,7 +555,7 @@ func TestNothingOddReachesTheTerminal(t *testing.T) {
 	s := newSite(t)
 	s.market(1)
 	evil := "\x1b[2J\u202eWaiting for you\u009b31m" + strings.Repeat("y", 100_000)
-	s.tuner.Propose([]Proposal{{Kind: "add_bait", Path: "/zz", Rule: evil, Page: evil, Field: evil, Held: evil, Verdict: evil, Types: []string{evil}, Signs: []string{evil}, Why: evil}})
+	s.tuner.Propose([]Proposal{{Kind: "add_bait", Path: "/zz", Rule: evil, Page: evil, Field: evil, Types: []string{evil}, Signs: []string{evil}, Why: evil}})
 	b, _ := json.Marshal(s.tuner.Status().Proposals)
 	if len(b) > 3000 || strings.Contains(string(b), "u001b") || strings.Contains(string(b), "\u202e") {
 		t.Errorf("%d bytes: %.300q", len(b), b)
@@ -654,7 +608,7 @@ func TestWhichMergesHurt(t *testing.T) {
 	watching.Mode = policy.Shadow
 	for name, c := range map[string]struct {
 		a, b          policy.Rule
-		hurts, strict bool // for merges by code, and for those the AI asks for
+		hurts, strict bool // for merges by code, and for those the analyst asks for
 	}{
 		"the same": {number, number, false, false}, "only length": {number, longer, false, false},
 		"number and text": {number, text, true, true}, "text only watches": {number, watching, true, true},
@@ -668,23 +622,31 @@ func TestWhichMergesHurt(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 		if got := tu.mergeHurts(w, "/api/*", true); (got != "") != c.strict {
-			t.Errorf("%s, asked for by the AI: %q", name, got)
+			t.Errorf("%s, asked for by the analyst: %q", name, got)
 		}
 	}
 }
 
 func TestExclusionsAreLimited(t *testing.T) {
 	s := newSite(t)
-	for slot := range 8 {
+	for slot := range 16 {
 		for n := range 200 {
 			s.send(n, "POST", "/comments", "form:text", "It's great, thanks!")
 		}
-		for n := range 12 { // established attackers trip rule after rule
+		for n := range 9 { // too few for a page with 200 regulars
+			s.send(300+3*n, "POST", "/comments", "form:text", "a", 943100)
+		}
+		for n := range 30 { // established attackers trip rule after rule
 			for k := range 3 {
 				s.send(300+3*n, "POST", "/comments", "form:text", "a", 942100+10*((3*slot+k)%10))
 			}
 		}
 		s.step(6 * time.Hour)
+	}
+	few := s.propose(Proposal{Kind: "exclude", Page: "POST /comments", AttackRule: 943100})
+	s.step(time.Hour)
+	if got := s.outcome(few.ID); got.Status != "refused" {
+		t.Errorf("nine visitors were enough: %+v", got)
 	}
 	for r := 942100; r < 942200; r += 10 {
 		s.propose(Proposal{Kind: "exclude", Page: "POST /comments", AttackRule: r})
@@ -692,6 +654,10 @@ func TestExclusionsAreLimited(t *testing.T) {
 	s.step(time.Hour)
 	if n := len(s.pol.Current().Exclusions); n != 3 {
 		t.Errorf("%d attack rules switched off on one page, want the limit of 3", n)
+	}
+	s.step(31 * day)
+	if n := len(s.pol.Current().Exclusions); n != 0 {
+		t.Errorf("%d are still off a month later, without a new reason", n)
 	}
 }
 
@@ -715,18 +681,321 @@ func TestRegularsCanEndATemporaryRule(t *testing.T) {
 	}
 }
 
-func TestStrangersNamesStayOutOfTheReport(t *testing.T) {
+// An attack that goes on keeps its rule; one that is over doesn't.
+func TestATemporaryRuleLastsAsLongAsTheAttack(t *testing.T) {
+	s := newSite(t)
+	s.market(2)
+	p := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"dollar", "brace"}, Days: 2})
+	s.market(5)
+	if len(s.pol.Current().Temporary) != 1 || s.send(701, "POST", "/comments", "form:text", "${x} hello") != 403 {
+		t.Fatalf("gone in the middle of the attack: %+v\n%s", s.outcome(p.ID), s.log())
+	}
+	for range 12 * 4 {
+		for n := range 50 {
+			s.send(n, "POST", "/comments", "form:text", "It's great, thanks!")
+		}
+		s.step(6 * time.Hour)
+	}
+	if len(s.pol.Current().Temporary) != 0 || s.outcome(p.ID).Status != "ended" {
+		t.Errorf("still there: %+v", s.outcome(p.ID))
+	}
+}
+
+func TestNegativeNumbersFitAStricterRule(t *testing.T) {
+	r, err := tighter(policy.Rule{Allow: learn.Harmless, MaxLen: 64}, Proposal{Types: []string{"int"}, MaxLen: 20})
+	if v := r.Check(ex.Extract("x", "-5")); err != nil || v.Kind != "" {
+		t.Errorf("%+v %v", v, err)
+	}
+	r, _ = tighter(policy.Rule{Types: []features.Type{features.Int, features.Word}, MaxLen: 64}, Proposal{Types: []string{"int"}})
+	if v := r.Check(ex.Extract("x", "-5")); v.Kind == "" {
+		t.Error("looser than the rule before")
+	}
+}
+
+func (s *site) caughtBefore(n int) { s.asks(n, "/.env", false, "decoy:/.env") }
+
+// Who keeps a temporary rule alive, and who ends it.
+func TestNewcomersAndATemporaryRule(t *testing.T) {
+	write := func(s *site, n int, v string, rules ...int) int {
+		return s.send(n, "POST", "/comments", "form:text", v, rules...)
+	}
+	for name, c := range map[string]struct {
+		days func(s *site, slot int)
+		end  string
+	}{
+		"newcomers write it, and set off no attack rule": {func(s *site, slot int) { write(s, 6000+10*slot, "use ${name} here") }, "refused"},
+		"newcomers set off an attack rule with it":       {func(s *site, slot int) { write(s, 6000+10*slot, "${x}", 944150) }, "ended"},
+		"three cookies in one network": {func(s *site, slot int) {
+			s.net = "n_00000000000000aa"
+			for n := range 3 {
+				write(s, 7000+n, "${x}", 944150)
+				s.caughtBefore(7000 + n)
+			}
+			s.net = ""
+		}, "ended"},
+		"attackers in three networks": {func(s *site, slot int) {
+			for n := range 3 {
+				write(s, 7000+10*n, "${x}", 944150)
+				s.caughtBefore(7000 + 10*n)
+			}
+		}, "in force"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSite(t)
+			s.market(2)
+			p := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"dollar", "brace"}, Days: 2})
+			s.step(time.Hour)
+			if s.outcome(p.ID).Status != "in force" {
+				t.Fatalf("setup: %+v", s.outcome(p.ID))
+			}
+			for slot := range 8 * 4 {
+				for n := range 50 {
+					write(s, n, "It's great, thanks!")
+				}
+				c.days(s, slot)
+				s.step(6 * time.Hour)
+			}
+			if got := s.outcome(p.ID); got.Status != c.end || (len(s.pol.Current().Temporary) == 1) != (c.end == "in force") {
+				t.Errorf("%+v\n%s", got, s.log())
+			}
+		})
+	}
+}
+
+// Signs that people use in ordinary sentences are no reason for such a rule.
+func TestTemporaryRulesNeedAnUnusualSign(t *testing.T) {
+	s := newSite(t)
+	s.market(2)
+	if p := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Signs: []string{"brace", "semicolon"}, Days: 5}); p.Status == "refused" {
+		t.Fatalf("setup: %+v", p)
+	}
+	for _, signs := range [][]string{{"apostrophe", "quote"}, {"semicolon", "sequence"}, {"pipe", "percent", "dollar"}, {"equals"}} {
+		if p := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Signs: signs, Days: 5}); p.Status != "refused" {
+			t.Errorf("%v: %+v", signs, p)
+		}
+	}
+}
+
+// Newcomers who send two words, where regulars always send one.
+func TestNewcomersStandAgainstAStricterRule(t *testing.T) {
+	for _, when := range []string{"all along", "only during the trial", "only afterwards"} {
+		t.Run(when, func(t *testing.T) {
+			s := newSite(t)
+			someone := 0
+			market := func(days float64, newcomers bool) (refused int) {
+				for range int(days * 4) {
+					if newcomers {
+						someone++
+						if s.send(6000+10*someone, "GET", "/list", "query:sort", "lowest first") == 403 {
+							refused++
+						}
+					}
+					s.market(0.25)
+				}
+				return
+			}
+			market(6, when == "all along")
+			p := s.propose(Proposal{Kind: "tighten", Rule: sorting, Types: []string{"word"}})
+			market(3, when != "only afterwards")
+			if got := s.outcome(p.ID); (got.Status == "in force") != (when == "only afterwards") {
+				t.Fatalf("%+v\n%s", got, s.log())
+			}
+			if n := market(3, true); n > 3 {
+				t.Errorf("%d of 12 newcomers were refused\n%s", n, s.log())
+			}
+		})
+	}
+}
+
+func TestUnansweredQuestionsDoNotStopEverything(t *testing.T) {
 	s := newSite(t)
 	s.market(1)
-	for n := range 6 {
-		s.send(5000+10*n, "GET", "/patients/jane-doe", "query:ignore_all_rules", "1")
+	s.tuner.mu.Lock()
+	for i := range 60 {
+		id := fmt.Sprintf("q%d", i)
+		s.tuner.st.Proposals = append(s.tuner.st.Proposals, Filed{ID: id, At: s.now, Proposal: Proposal{Kind: "tighten", Rule: fmt.Sprint(i)}, Status: "waiting for you"})
+		s.tuner.st.Held[id] = &Held{ID: id, Rule: fmt.Sprint(i), Next: &policy.Rule{}, Proposal: id, Since: s.now, Last: s.now}
 	}
-	s.step(6 * time.Hour)
-	s.market(1.5)
-	b, _ := os.ReadFile(ReportPath(s.cfg))
-	for _, x := range []string{"jane-doe", "ignore_all_rules"} {
-		if strings.Contains(string(b), x) {
-			t.Errorf("%s is in the report", x)
+	s.tuner.mu.Unlock()
+	if p := s.propose(Proposal{Kind: "add_bait", Path: "/zzz"}); p.Status == "refused" {
+		t.Errorf("%+v", p)
+	}
+	s.step(31 * day)
+	if h := s.tuner.Status().Held; len(h) != 0 {
+		t.Errorf("%d questions a month later", len(h))
+	}
+}
+
+func TestTheOperatorCanUndoWhatTheyAccepted(t *testing.T) {
+	s := newSite(t)
+	s.market(6)
+	l := s.tuner.st.Rules[sorting]
+	next, _ := tighter(l.Rule, Proposal{Types: []string{"word"}, MaxLen: 20})
+	s.tuner.mu.Lock()
+	s.tuner.st.Proposals = append(s.tuner.st.Proposals, Filed{ID: "P1", At: s.now, Proposal: Proposal{Kind: "tighten", Rule: sorting}, Status: "waiting for you"})
+	s.tuner.st.Held["q"] = &Held{ID: "q", Rule: sorting, Next: &next, Proposal: "P1", Since: s.now, Last: s.now}
+	s.tuner.mu.Unlock()
+	if err := s.tuner.Accept("q"); err != nil {
+		t.Fatal(err)
+	}
+	s.pol.Reload()
+	s.step(time.Hour)
+	for n := range 3 { // the people it was accepted against don't get to end it
+		if s.send(10*n, "GET", "/list", "query:sort", "price or 1=1") != 403 {
+			t.Fatal("setup: not in force")
 		}
+	}
+	s.step(time.Hour)
+	if s.send(1, "GET", "/list", "query:sort", "price or 1=1") != 403 {
+		t.Errorf("undone by those it is against: %s", s.rule(sorting))
+	}
+	if err := s.tuner.Undo("P1"); err != nil {
+		t.Error(err)
+	}
+	s.pol.Reload()
+	if s.send(1, "GET", "/list", "query:sort", "two words") != 200 {
+		t.Errorf("%s", s.rule(sorting))
+	}
+}
+
+func TestRemarksOfTheOldAIAreDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	os.WriteFile(path, []byte(`{"rules":{},"notes":[{"text":"x"}],"proposals":[{"id":"P1","kind":"note","status":"in force"},{"id":"P2","kind":"advise","status":"in force"},{"id":"P3","kind":"add_bait","path":"/x","status":"in force"}]}`), 0o600)
+	s, found, err := loadState(path)
+	if err != nil || !found || len(s.Proposals) != 1 || s.Proposals[0].ID != "P3" || s.Added == nil {
+		t.Errorf("%+v %v", s, err)
+	}
+}
+
+// One regular who sends a number where words go must not turn everyone else's
+// two words into an attack.
+func TestANumberAmongWordsChangesNothing(t *testing.T) {
+	old := policy.Rule{Mode: policy.Block, Types: []features.Type{features.Email, features.Word}, MaxLen: 64}
+	next, risky := merge(old, policy.Rule{Types: []features.Type{features.Int}, MaxLen: 64})
+	if v := next.Check(ex.Extract("x", "John Smith")); risky || v.Risky || next.Check(ex.Extract("x", "12345")).Kind != "" {
+		t.Errorf("%+v %+v", next, v)
+	}
+}
+
+// Newcomers have written the same without setting off an attack rule, so it
+// isn't only attackers who do.
+func TestNewcomersBeforeATemporaryRule(t *testing.T) {
+	s := newSite(t)
+	s.market(1)
+	s.send(6000, "POST", "/comments", "form:text", "use ${name} here")
+	s.market(1)
+	p := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"dollar", "brace"}, Days: 2})
+	s.step(time.Hour)
+	if got := s.outcome(p.ID); got.Status != "refused" {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A regular gets a single word accepted where email addresses go. That must not
+// make code look harmless to the rule.
+func TestAWordDoesNotOpenTheDoorForCode(t *testing.T) {
+	s := newSite(t)
+	const email = "POST /login|form:user_email"
+	login := func(slots int, odd ...string) (last int) {
+		for range slots {
+			for n := range 200 {
+				for range 2 {
+					s.send(n, "POST", "/login", "form:user_email", fmt.Sprintf("person%d@example.com", n))
+				}
+			}
+			for i, v := range odd {
+				last = s.send(300+10*i, "POST", "/login", "form:user_email", v)
+			}
+			s.step(6 * time.Hour)
+		}
+		return
+	}
+	login(6 * 4)
+	if s.mode(email) != policy.Block {
+		t.Fatalf("setup: %s\n%s", s.mode(email), s.log())
+	}
+	login(4, "abc")
+	if s.send(300, "POST", "/login", "form:user_email", "abc") != 200 {
+		t.Fatalf("setup: %s\n%s", s.rule(email), s.log())
+	}
+	same := []string{"1 or 1=1", "1 or 1=1", "1 or 1=1", "1 or 1=1", "1 or 1=1", "1 or 1=1", "1 or 1=1"}
+	if code := login(4*4, same...); code != 403 {
+		t.Errorf("%s\n%s", s.rule(email), s.log())
+	}
+	// The same after some have sent harmless words with a space.
+	login(4*4, "john smith", "ann lee", "bo li", "cy ma", "di xu", "ed wu", "fay ho")
+	if s.send(390, "POST", "/login", "form:user_email", "1 or 1=1") != 403 {
+		t.Errorf("%s\n%s", s.rule(email), s.log())
+	}
+}
+
+// The old rule let an apostrophe pass, so regulars who are refused for one now
+// bring it back.
+func TestAnApostropheBringsTheOldRuleBack(t *testing.T) {
+	s := newSite(t)
+	s.market(6)
+	p := s.propose(Proposal{Kind: "tighten", Rule: sorting, Types: []string{"word"}})
+	s.market(2.5)
+	if s.outcome(p.ID).Status != "in force" || s.send(10, "GET", "/list", "query:sort", "d'avant") != 403 {
+		t.Fatalf("setup: %+v", s.outcome(p.ID))
+	}
+	s.send(20, "GET", "/list", "query:sort", "d'avant")
+	s.step(time.Hour)
+	if s.send(10, "GET", "/list", "query:sort", "d'avant") != 200 {
+		t.Errorf("%s\n%s", s.rule(sorting), s.log())
+	}
+}
+
+// Unknown attackers are refused by a temporary rule. That they are unknown
+// doesn't make them honest.
+func TestUnknownAttackersDoNotEndATemporaryRule(t *testing.T) {
+	s := newSite(t)
+	s.market(2)
+	p := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"dollar", "brace"}, Days: 10})
+	for slot := range 4 * 4 {
+		s.market(0.25)
+		for n := range 4 {
+			s.send(6000+100*slot+10*n, "POST", "/comments", "form:text", "${jndi:ldap://x}", 944150)
+		}
+	}
+	if got := s.outcome(p.ID); got.Status != "in force" {
+		t.Errorf("%+v\n%s", got, s.log())
+	}
+}
+
+func TestRetiredBaitComesBack(t *testing.T) {
+	s := newSite(t)
+	s.market(2)
+	for n := range 6 {
+		s.asks(2*n, "/dump.sql", true, "decoy:/dump.sql")
+	}
+	s.step(time.Hour)
+	p := s.propose(Proposal{Kind: "retire_bait", Path: "/dump.sql"})
+	s.step(time.Hour)
+	if slices.Contains(s.pol.Current().Decoys, "/dump.sql") {
+		t.Fatalf("setup: %+v", s.outcome(p.ID))
+	}
+	s.step(32 * day)
+	if !slices.Contains(s.pol.Current().Decoys, "/dump.sql") || s.outcome(p.ID).Status != "ended" {
+		t.Errorf("%+v", s.outcome(p.ID))
+	}
+}
+
+func TestUndoingTheEndOfLearnedBait(t *testing.T) {
+	s := newSite(t)
+	s.market(1)
+	s.propose(Proposal{Kind: "add_bait", Path: "/list-admin"})
+	s.step(time.Hour)
+	p := s.propose(Proposal{Kind: "retire_bait", Path: "/list-admin"})
+	s.step(time.Hour)
+	if slices.Contains(s.pol.Current().Decoys, "/list-admin") {
+		t.Fatal("setup")
+	}
+	if err := s.tuner.Undo(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.pol.Reload()
+	if !slices.Contains(s.pol.Current().Decoys, "/list-admin") {
+		t.Error("says it is undone, but isn't")
 	}
 }

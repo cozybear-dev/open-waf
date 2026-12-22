@@ -42,17 +42,26 @@ identity_header: ""
 login_failure: ""
 honeytokens:
   inject_html: true
-tuner:
-  ai: claude
-  model: claude-opus-5-6
-  monthly_budget_usd: 20
+analyst: false
 webhook: ""
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.Analyst {
+		t.Error("analyst: false is ignored")
+	}
 	if got := c.ProxyPrefixes(); len(got) != 2 || got[1].String() != "192.0.2.7/32" {
 		t.Fatalf("prefixes = %v", got)
+	}
+}
+
+// Settings from when openwaf could ask an external AI must not keep it from
+// starting.
+func TestOldSettingsStillLoad(t *testing.T) {
+	c, err := load(t, "upstream: http://a\ntuner:\n  ai: claude\n  model: x\n  monthly_budget_usd: 20\n")
+	if err != nil || !c.Analyst {
+		t.Errorf("%+v %v", c, err)
 	}
 }
 
@@ -67,8 +76,6 @@ func TestRejects(t *testing.T) {
 		"bad backstop":   {"upstream: http://a\nbackstop: {mode: block}\n", "backstop.mode"},
 		"bad source":     {"upstream: http://a\ntrusted_sources: ['somewhere']\n", "trusted_sources"},
 		"weak secret":    {"upstream: http://a\ntrusted_sources: ['header:X-A=short']\n", "trusted_sources"},
-		"unknown AI":     {"upstream: http://a\ntuner: {ai: skynet}\n", "tuner.ai"},
-		"no command":     {"upstream: http://a\ntuner: {ai: command}\n", "tuner.command"},
 		"half a TLS set": {"upstream: http://a\ntls: {cert: x}\n", "tls"},
 	} {
 		t.Run(name, func(t *testing.T) {

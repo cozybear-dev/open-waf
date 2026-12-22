@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -31,7 +32,8 @@ type Config struct {
 	EventsMaxMB     int64       `yaml:"events_max_mb"`
 	Backstop        Backstop    `yaml:"backstop"`
 	Honeytokens     Honeytokens `yaml:"honeytokens"`
-	Tuner           Tuner       `yaml:"tuner"`
+	Analyst         bool        `yaml:"analyst"`
+	Tuner           any         `yaml:"tuner"` // was for an external AI, which is gone
 	Webhook         string      `yaml:"webhook"`
 
 	upstream *url.URL
@@ -58,14 +60,6 @@ type Honeytokens struct {
 	Cookie     bool `yaml:"cookie"`
 }
 
-// Tuner says which AI helps with tuning, if any. Rules are learned without one.
-type Tuner struct {
-	AI               string   `yaml:"ai"`      // off, claude, claude-code, codex or command
-	Model            string   `yaml:"model"`   // empty for the usual one
-	Command          []string `yaml:"command"` // for ai: command
-	MonthlyBudgetUSD float64  `yaml:"monthly_budget_usd"`
-}
-
 func Default() *Config {
 	return &Config{
 		Listen:          ":8080",
@@ -75,7 +69,7 @@ func Default() *Config {
 		EventsMaxMB:     2048,
 		Backstop:        Backstop{Mode: "shadow"},
 		Honeytokens:     Honeytokens{InjectHTML: true, Cookie: true},
-		Tuner:           Tuner{AI: "claude", MonthlyBudgetUSD: 20},
+		Analyst:         true,
 	}
 }
 
@@ -140,17 +134,8 @@ func (c *Config) Validate() error {
 	if c.MaxInspectBytes < 1024 {
 		return errors.New("max_inspect_bytes: must be at least 1024")
 	}
-	switch c.Tuner.AI {
-	case "off", "claude", "claude-code", "codex":
-	case "command":
-		if len(c.Tuner.Command) == 0 {
-			return errors.New("tuner.command: say which program to run")
-		}
-	default:
-		return fmt.Errorf("tuner.ai: %q must be off, claude, claude-code, codex or command", c.Tuner.AI)
-	}
-	if c.Tuner.MonthlyBudgetUSD < 0 {
-		return errors.New("tuner.monthly_budget_usd: can't be negative")
+	if c.Tuner != nil {
+		slog.Warn("the settings under tuner were for an external AI, which openwaf no longer uses; you can remove them. The built-in analyst is on unless you set analyst: false")
 	}
 	if c.EventsMaxMB < 16 {
 		return errors.New("events_max_mb: must be at least 16")

@@ -32,6 +32,7 @@ type Event struct {
 	Fields  []Field   `json:"fields,omitempty"`
 	Amb     []string  `json:"amb,omitempty"`
 	Rules   []int     `json:"rules,omitempty"` // backstop rules that matched
+	Checked bool      `json:"ck,omitempty"`    // refused, but the attack rules did look at it
 	Points  int       `json:"points,omitempty"`
 
 	Mis    []policy.Mismatch `json:"mis,omitempty"` // how it differed from the baseline

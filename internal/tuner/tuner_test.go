@@ -60,8 +60,14 @@ func newSite(t *testing.T) *site {
 		t.Skip("weeks take too long with the race detector; internal/sim and cmd/openwaf cover what it looks for")
 	}
 	t.Parallel()
+	return setUp(t)
+}
+
+func setUp(t *testing.T) *site {
+	t.Helper()
 	s := &site{t: t, cfg: config.Default(), now: time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC), reply: func(string) int { return 200 }}
 	s.cfg.Upstream, s.cfg.DataDir = "http://127.0.0.1:1", t.TempDir()
+	s.cfg.Analyst = false // most tests are about what happens without
 	if err := s.cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}

@@ -15,11 +15,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"openwaf/internal/analyst"
 	"openwaf/internal/breaker"
 	"openwaf/internal/clients"
 	"openwaf/internal/config"
 	"openwaf/internal/control"
+	"openwaf/internal/features"
 	"openwaf/internal/mapper"
 	"openwaf/internal/policy"
 	"openwaf/internal/proxy"
@@ -109,18 +109,11 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 		fmt.Fprintf(w, "Tuner\tlast ran %s ago\n", time.Since(s.Step).Round(time.Minute))
 	}
 	fmt.Fprintf(w, "Visitors\t%d in the last week; what %d of them do counts as normal\n", s.Visitors, s.Need)
-	if b, err := (&analyst.Local{Cfg: cfg}).Books(context.Background()); err != nil {
-		fmt.Fprintf(w, "AI\tits books are unreadable: %v\n", err)
-	} else if n := len(b.Entries); n > 0 {
-		e := b.Entries[n-1]
-		what := fmt.Sprintf("made %d proposals", e.Proposals)
-		if e.Error != "" {
-			what = "failed: " + e.Error
-		}
-		fmt.Fprintf(w, "AI\t%s, %s ago, %s\n", e.With, time.Since(e.At).Round(time.Minute), what)
-		if m := b.Month(time.Now()); m > 0 {
-			fmt.Fprintf(w, "Spent\t$%.2f this month\n", m)
-		}
+	switch {
+	case !cfg.Analyst:
+		fmt.Fprintln(w, "Analyst\tswitched off")
+	case !s.Looked.IsZero():
+		fmt.Fprintf(w, "Analyst\tlast looked %s ago\n", time.Since(s.Looked).Round(time.Minute))
 	}
 	modes := map[policy.Mode]int{}
 	for _, l := range s.Rules {
@@ -153,34 +146,28 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 		for _, h := range s.Held {
 			fmt.Fprintf(out, "  %s  %s\n            %s (%d visitors, %d networks)\n", h.ID, h.Rule, h.Why, h.Clients, h.Nets)
 			if h.Advice != "" {
-				fmt.Fprintf(out, "            the AI says %s: %s\n", h.Advice, h.AdviceWhy)
+				fmt.Fprintf(out, "            the analyst says %s: %s\n", h.Advice, h.AdviceWhy)
 			}
 		}
 		fmt.Fprintln(out, "Use openwaf policy accept <id> or dismiss <id>.")
 	}
-	if n := len(s.Notes); n > 0 {
-		fmt.Fprintln(out, "\nNotes from the AI:")
-		for _, x := range s.Notes[max(0, n-3):] {
-			fmt.Fprintf(out, "  %s  %s\n", x.At.Local().Format("2 Jan"), x.Text)
-		}
-	}
 	var testing []string
 	for _, p := range s.Proposals {
-		if p.Done.IsZero() {
-			testing = append(testing, fmt.Sprintf("  %s  %s %s%s: %s", p.ID, p.Kind, p.Rule, p.Path, p.Why))
+		if p.Done.IsZero() && p.Status != "waiting for you" {
+			testing = append(testing, line(p))
 		}
 	}
 	var active []string
 	for _, p := range s.Proposals {
-		if p.Status == "in force" && p.Kind != "note" && p.Kind != "advise" {
-			active = append(active, fmt.Sprintf("  %s  %s %s%s%s: %s", p.ID, p.Kind, p.Rule, p.Page, p.Path, p.Why))
+		if p.Status == "in force" {
+			active = append(active, line(p))
 		}
 	}
 	if n := len(active); n > 0 {
-		fmt.Fprintf(out, "\nBrought about by the AI, to be undone with openwaf policy undo <P...>:\n%s\n", strings.Join(active[max(0, n-8):], "\n"))
+		fmt.Fprintf(out, "\nBrought about by the analyst, to be undone with openwaf policy undo <P...>:\n%s\n", strings.Join(active[max(0, n-8):], "\n"))
 	}
 	if len(testing) > 0 {
-		fmt.Fprintf(out, "\nProposed by the AI and being tested:\n%s\n", strings.Join(testing, "\n"))
+		fmt.Fprintf(out, "\nProposed by the analyst and being tested:\n%s\n", strings.Join(testing, "\n"))
 	}
 	if n := len(s.Log); n > 0 {
 		fmt.Fprintln(out, "\nLatest changes:")
@@ -189,6 +176,33 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 		}
 	}
 	return nil
+}
+
+// line says in one line what a proposal comes down to.
+func line(p tuner.Filed) string {
+	what := p.Kind
+	switch p.Kind {
+	case "tighten":
+		what = fmt.Sprintf("only accept %s in %s", policy.Rule{Types: kinds(p.Types), MaxLen: p.MaxLen}, p.Rule)
+	case "exclude":
+		what = fmt.Sprintf("ignore attack rule %d on %s", p.AttackRule, p.Page)
+	case "temporary":
+		what = fmt.Sprintf("refuse text with %s in %s on %s", strings.Join(p.Signs, ", "), p.Field, p.Page)
+	case "add_bait":
+		what = "use " + p.Path + " as bait"
+	case "retire_bait":
+		what = "stop using " + p.Path + " as bait"
+	case "merge":
+		what = "treat the pages under " + p.Path + " as one"
+	}
+	return fmt.Sprintf("  %s  %s: %s", p.ID, what, p.Why)
+}
+
+func kinds(in []string) (out []features.Type) {
+	for _, k := range in {
+		out = append(out, features.Type(k))
+	}
+	return out
 }
 
 func printChange(out io.Writer, c tuner.Change) {
@@ -205,7 +219,7 @@ const policyUsage = `use one of:
   openwaf policy diff <version> [version] what differs between versions
   openwaf policy accept <id>              apply a change that is waiting for you
   openwaf policy dismiss <id>             or drop it
-  openwaf policy undo <P...>              end a change the AI brought about
+  openwaf policy undo <P...>              end a change the analyst brought about
   openwaf policy rollback <version>       return to an earlier version
   openwaf policy pin <rule>               never change a rule
   openwaf policy unpin <rule>`
