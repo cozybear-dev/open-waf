@@ -362,11 +362,11 @@ func TestHarvestingIsStopped(t *testing.T) {
 			hdr = []string{"Cookie", cookies(p, attacker)}
 		}
 		codes := map[int]int{}
-		for n := range 200 {
+		for n := range 500 {
 			codes[do(p, "GET", c.address(n), attacker, "", hdr...).Code]++
 			k.advance(time.Second)
 		}
-		if codes[200] != 25 || codes[429] > 130 || stageOf(p, attacker) != 4 {
+		if codes[200] != 25 || codes[403] < 80 {
 			t.Errorf("%s: %v, stage %d", name, codes, stageOf(p, attacker))
 		}
 	}
@@ -381,14 +381,14 @@ func TestEnumerationIsStopped(t *testing.T) {
 	} {
 		p, k := limited(t, shopWithOrders)
 		tries := 0
-		for n := range 300 {
+		for n := range 400 {
 			if do(p, "GET", address(n), attacker, "").Code == 403 && stageOf(p, attacker) == 4 {
 				break
 			}
 			tries++
 			k.advance(time.Second)
 		}
-		if tries < 20 || tries > 150 {
+		if tries < 20 || tries > 260 {
 			t.Errorf("%s: %d tries", name, tries)
 		}
 	}
@@ -600,6 +600,7 @@ func TestSignInsCantBeHidden(t *testing.T) {
 func TestManyAtTheSameTime(t *testing.T) {
 	t.Parallel()
 	p, _ := limited(t, func(w http.ResponseWriter, r *http.Request) { time.Sleep(20 * time.Millisecond); shopWithOrders(w, r) })
+	do(p, "GET", "/orders/1", "198.51.100.8", "") // so that it is known what is there
 	var got atomic.Int64
 	var wg sync.WaitGroup
 	for n := range 200 {
@@ -827,7 +828,7 @@ func (d *shakyDNS) LookupAddr(ctx context.Context, ip string) ([]string, error) 
 
 func TestSearchEngineWhileDNSIsDown(t *testing.T) {
 	t.Parallel()
-	for fails, want := range map[int]int{3: 600, 1 << 30: 350} { // the second one never answers
+	for fails, want := range map[int]int{3: 600, 1 << 30: 450} { // the second one never answers
 		p, c := limited(t, shopWithOrders)
 		p.dns = &shakyDNS{fakeDNS{visitor: "crawl-1.googlebot.com."}, fails}
 		got := 0
@@ -1081,6 +1082,125 @@ func TestSearchEngineTakesBaitWhileDNSIsDown(t *testing.T) {
 	p.dns = &shakyDNS{fakeDNS{visitor: "crawl-1.googlebot.com."}, 1}
 	do(p, "GET", "/.env", visitor, "", "User-Agent", "Mozilla/5.0 (compatible; Googlebot/2.1)")
 	p.Sync()
+	if s := stageOf(p, visitor); s != 0 {
+		t.Errorf("stage %d", s)
+	}
+}
+
+// Twenty people behind one address open four orders each: in the browser, with
+// the app's pages on another domain, and with an app on their phones.
+func TestTwentyPeopleAtOneAddress(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		allow string
+		hdr   func(person int) []string
+		most  int // refused
+	}{
+		"another domain": {"https://front.example", func(n int) []string {
+			return []string{"Origin", "https://front.example", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty", "Authorization", fmt.Sprint("Bearer person", n)}
+		}, 0},
+		"open to all": {"*", func(int) []string {
+			return []string{"Origin", "https://front.example", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty"}
+		}, 0},
+		"phones": {"", func(n int) []string {
+			return []string{"Authorization", fmt.Sprint("Bearer person", n), "User-Agent", "okhttp/5"}
+		}, 0},
+		"phones without a name": {"", func(int) []string { return []string{"User-Agent", "okhttp/5"} }, 55}, // we can't tell those apart, but they aren't blocked
+	} {
+		p, k := limited(t, func(w http.ResponseWriter, r *http.Request) {
+			if c.allow != "" {
+				w.Header().Set("Access-Control-Allow-Origin", c.allow)
+			}
+			shopWithOrders(w, r)
+		})
+		do(p, "GET", "/orders/4999", "198.51.100.5", "", c.hdr(99)...)
+		p.settle()
+		codes := map[int]int{}
+		for n := range 80 {
+			codes[do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", c.hdr(n%20)...).Code]++
+			k.advance(4 * time.Second)
+		}
+		if codes[403] > 0 || codes[429] > c.most || do(p, "GET", "/", visitor, "").Code != 200 {
+			t.Errorf("%s: %v", name, codes)
+		}
+	}
+}
+
+func TestOneBusyPupil(t *testing.T) {
+	t.Parallel()
+	p, k := limited(t, shopWithOrders)
+	jar := cookies(p, visitor)
+	for n := range 200 {
+		do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", "Cookie", jar)
+		k.advance(12 * time.Second)
+	}
+	if code := do(p, "GET", "/", visitor, "").Code; code != 200 {
+		t.Errorf("a classmate: %d", code)
+	}
+}
+
+// An album whose pictures are loaded by a script, all at once.
+func TestAlbumLoadedByAScript(t *testing.T) {
+	t.Parallel()
+	p, k := limited(t, func(w http.ResponseWriter, r *http.Request) { time.Sleep(10 * time.Millisecond); shopWithOrders(w, r) })
+	pol := *p.policy.Current()
+	pol.Version, pol.Items = 2, map[string]policy.Items{policy.Other: {Max: 25}}
+	put(t, p, &pol)
+	for album := range 3 {
+		var wg sync.WaitGroup
+		for n := range 48 {
+			wg.Go(func() {
+				if code := do(p, "GET", fmt.Sprintf("/photo/%d", album*100+n), visitor, "", "Accept", "*/*", "Sec-Fetch-Dest", "empty", "Sec-Fetch-Site", "same-origin").Code; code != 200 {
+					t.Errorf("album %d, picture %d: %d", album, n, code)
+				}
+			})
+		}
+		wg.Wait()
+		k.advance(time.Minute)
+	}
+}
+
+// The tokens of a few people have run out, in an app that is open to all.
+func TestTokensThatRanOut(t *testing.T) {
+	t.Parallel()
+	p, _ := limited(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		if strings.HasPrefix(r.URL.Path, "/api/old") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, "{}")
+	})
+	hdr := []string{"Origin", "https://front.example", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty"}
+	for n := range 60 {
+		do(p, "GET", fmt.Sprintf("/api/old/%c%c", 'a'+n%26, 'a'+n/26), visitor, "", hdr...)
+	}
+	for _, at := range []string{"/api/me", "/api/config"} {
+		if code := do(p, "GET", at, visitor, "", hdr...).Code; code != 200 {
+			t.Errorf("%s: %d", at, code)
+		}
+	}
+}
+
+// The app lets in everyone, but says so only when the address is complete.
+func TestPartnerNeedsTheWholeAddress(t *testing.T) {
+	t.Parallel()
+	p, k := limited(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/item" && r.URL.RawQuery == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+		shopWithOrders(w, r)
+	})
+	hdr := []string{"Origin", "https://evil.example", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty"}
+	do(p, "GET", "/api/item?id=5", visitor, "", hdr...)
+	p.settle()
+	for n := range 400 {
+		do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", hdr...)
+		k.advance(2 * time.Second)
+	}
 	if s := stageOf(p, visitor); s != 0 {
 		t.Errorf("stage %d", s)
 	}

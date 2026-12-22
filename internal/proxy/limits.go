@@ -141,6 +141,9 @@ func (p *Proxy) maySignIn(c *call, r *http.Request, in *request.Parsed) *refusal
 		return nil
 	}
 	for _, s := range p.attempts(c.ev.Ref, r, in) {
+		at := clients.Identity{Key: c.id.Addr, Addr: c.id.Addr, Kind: "addr"}
+		s.Known = p.tracker.Decide(at, c.now).Established
+		s.People = p.items.People(limits.Visitor{Addr: c.id.Addr}, c.now) + p.items.People(limits.Visitor{Addr: c.id.Addr, Regular: true}, c.now)
 		s.Regular, s.Who, s.Addr, s.Net = c.ev.Est, c.id.Addr, c.id.Addr, c.id.Net
 		if s.Regular && c.id.Kind == "cookie" { // with Basic authentication every guess would be someone else
 			s.Who = c.id.Key
@@ -307,14 +310,16 @@ func (p *Proxy) mayOpen(c *call, r *http.Request, in *request.Parsed) *refusal {
 	o := &opening{item: number(parts...), limit: page}
 	o.asset = slices.Contains(assets, h.Get("Sec-Fetch-Dest")) || strings.HasPrefix(h.Get("Accept"), "image/") || reAsset.MatchString(r.URL.Path)
 	o.who = limits.Visitor{Key: c.id.Addr, Addr: c.id.Addr, Regular: c.ev.Est}
-	if c.id.Kind == "cookie" {
-		o.who.Key, o.who.Cookie = c.id.Key, true
+	if c.id.Kind != "addr" {
+		o.who.Key, o.who.Cookie, o.who.Token = c.id.Key, true, c.id.Kind == "token"
 	}
 	if o.foreign = p.foreign(r) && !decoy.Clicked(r); o.foreign {
-		o.who = limits.Visitor{Key: limits.Elsewhere + c.id.Addr, Addr: limits.Elsewhere + c.id.Addr}
+		o.who.Key, o.who.Addr, o.who.Regular = limits.Elsewhere+o.who.Key, limits.Elsewhere+c.id.Addr, false
 	}
 	c.opening = o
-	p.items.Came(o.who, c.now)
+	if !o.who.Token { // for those the app has to say whether it is real
+		p.items.Came(o.who, c.now)
+	}
 	if !many {
 		return nil
 	}
@@ -324,14 +329,13 @@ func (p *Proxy) mayOpen(c *call, r *http.Request, in *request.Parsed) *refusal {
 		l, ok = c.pol.Items[policy.Other]
 		o.limit = policy.Other
 	}
-	if o.asset { // the answer has to show that it is one
+	if o.asset || !p.pages.has(page) { // the answer has to show what it is
 		return nil
 	}
 	who := o.who
 	who.Alone = l.Own[who.Key] > 0
 	n, taken := p.items.Take(who, o.limit, o.item, c.now, func(n limits.Count) bool {
-		over, _ := limits.Over(l, who, n)
-		return ok && over
+		return ok && limits.Over(p.room(l, o), who, n) != limits.Fine
 	})
 	o.counted = taken && n.New
 	if ok && !p.tooMany(c, o.limit, n, taken, r) {
@@ -372,20 +376,35 @@ func (p *Proxy) tooMany(c *call, name string, n limits.Count, taken bool, r *htt
 			p.breaker.Refused(rule, l.Rev, rule, c.id.Key, c.id.Net, c.now)
 		}
 	}
+	l = p.room(l, o)
 	if p.breaker.Open(rule, l.Rev) {
 		l.Max *= limits.Paused // the app has changed, but this can't be a way to get everything
 	}
-	over, upTo := limits.Over(l, who, n)
-	if !n.New || !over || p.breaker.Releasing(c.now) || p.searchEngine(c, r.UserAgent()) {
+	how := limits.Over(l, who, n)
+	if !n.New || how == limits.Fine || p.breaker.Releasing(c.now) || p.searchEngine(c, r.UserAgent()) {
 		return false
 	}
 	kind := "items:" + name
 	c.ev.Reasons = append(c.ev.Reasons, kind)
-	if !o.foreign && p.items.Offence(who, name, o.item, c.now) {
-		p.tracker.Charge(c.id, clients.Evidence{Kind: kind, Points: 5, Cap: upTo}, c.now)
+	if counts, refused := p.items.Offence(who, name, o.item, c.now); counts && !o.foreign {
+		ev := clients.Evidence{Kind: kind, Points: 5, Cap: limits.Blame(l, name, who, n, how, refused)}
+		if how == limits.OneTooFar && who.Cookie { // the others there have nothing to do with it
+			p.tracker.ChargeSelf(c.id, ev, c.now)
+		} else {
+			p.tracker.Charge(c.id, ev, c.now)
+		}
 		c.ev.After = p.standing(c).Stage
 	}
 	return true
+}
+
+// room is the limit for a request. Where the app lets every website use it, its
+// own pages may well be on another domain, and there is no telling them apart.
+func (p *Proxy) room(l policy.Items, o *opening) policy.Items {
+	if o.foreign && p.partners.open() {
+		l.Max *= limits.Paused
+	}
+	return l
 }
 
 // guessed reports whether an address has asked for far more that isn't there than
@@ -393,18 +412,21 @@ func (p *Proxy) tooMany(c *call, name string, n limits.Count, taken bool, r *htt
 // sent them, or a page looks for its pictures.
 func (p *Proxy) guessed(c *call) bool {
 	l, ok := c.pol.Items[policy.Missing]
-	who, times := c.opening.nobody()
-	return ok && p.items.Look(who, policy.Missing, c.opening.item, c.now).All > times*l.Max
+	if !ok || p.breaker.Releasing(c.now) {
+		return false
+	}
+	n := p.items.Look(c.opening.nobody(), policy.Missing, c.opening.item, c.now)
+	return n.All > max(10*l.Max+n.People*l.Max/2, l.Own[c.id.Addr])
 }
 
 // nobody is what an address counts under for requests that nobody is to blame
-// for, and how many times the usual limit there is for those.
-func (o *opening) nobody() (limits.Visitor, int) {
+// for.
+func (o *opening) nobody() limits.Visitor {
 	if o.foreign {
-		return o.who, 1
+		return o.who
 	}
 	at := "i|" + o.who.Addr
-	return limits.Visitor{Key: at, Addr: at}, 10
+	return limits.Visitor{Key: at, Addr: at}
 }
 
 // holdUp puts a refusal in the place of what the app has answered.
@@ -429,7 +451,13 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 	}
 	status := res.StatusCode
 	isAsset := (status/100 == 2 && asset(res.Header.Get("Content-Type"))) || (status == http.StatusNotModified && o.asset)
-	if (o.asset || o.foreign) && !isAsset && p.guessed(c) {
+	if o.who.Token && status < 400 {
+		p.items.Came(o.who, c.now)
+	}
+	if o.page != "" && status/100 == 2 && !isAsset {
+		p.pages.add(o.page)
+	}
+	if (o.asset || o.foreign) && !isAsset && status/100 != 3 && p.guessed(c) {
 		// Real pictures still come through, and for the rest nobody can tell
 		// what is there and what isn't.
 		c.ev.Reasons = append(c.ev.Reasons, "items:"+policy.Missing)
@@ -442,15 +470,16 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 		switch {
 		case !shown && o.counted:
 			p.items.Drop(who, o.limit, o.item, c.now)
-		case shown && o.asset:
+		case shown && !o.counted:
 			l, ok := c.pol.Items[o.limit]
 			n, taken := p.items.Take(who, o.limit, o.item, c.now, func(n limits.Count) bool {
-				over, _ := limits.Over(l, who, n)
-				return ok && over
+				return ok && limits.Over(p.room(l, o), who, n) != limits.Fine
 			})
 			if !taken && p.tooMany(c, o.limit, n, false, res.Request) {
 				c.ev.Items = append(c.ev.Items, tally(who, o.limit, n))
 				return true
+			} else if !taken {
+				p.items.Add(who, o.limit, o.item, c.now)
 			}
 		}
 	}
@@ -466,8 +495,7 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 	case status == 401 && res.Header.Get("Www-Authenticate") != "" && res.Request.Header.Get("Authorization") == "":
 		// Programs wait for this before they send the password.
 	case o.asset && !o.foreign && status >= 400 && status < 500:
-		who, _ := o.nobody()
-		p.items.Add(who, policy.Missing, o.item, c.now)
+		p.items.Add(o.nobody(), policy.Missing, o.item, c.now)
 	case status == 401 || status == 403 || status == 404 || status == 410:
 		who.Alone = c.pol.Items[policy.Missing].Own[who.Key] > 0
 		n := p.items.Add(who, policy.Missing, o.item, c.now)
@@ -556,6 +584,31 @@ func (p *Proxy) verify(id clients.Identity, domains []string, now time.Time) boo
 	return x.real
 }
 
+// pages are those that have shown something other than a picture or the like.
+// Until then, and where they never do, only the answer says whether it counts.
+type pages struct {
+	sync.RWMutex
+	known map[string]bool
+}
+
+func (s *pages) has(page string) bool {
+	s.RLock()
+	defer s.RUnlock()
+	return s.known[page]
+}
+
+func (s *pages) add(page string) {
+	if s.has(page) {
+		return
+	}
+	s.Lock()
+	defer s.Unlock()
+	if s.known == nil || len(s.known) >= 10_000 {
+		s.known = map[string]bool{}
+	}
+	s.known[page] = true
+}
+
 // hosts are the names under which regulars know the app. An attacker can send
 // any other.
 type hosts struct {
@@ -603,10 +656,23 @@ func (s *partners) has(origin string) bool {
 	return s.known[origin] && !s.any
 }
 
+// open reports whether the app lets in every website.
+func (s *partners) open() bool {
+	s.Lock()
+	defer s.Unlock()
+	return s.any
+}
+
 // welcome notes a website that the app lets in by name. It first makes sure that
 // the app doesn't do so for any website that asks.
 func (p *Proxy) welcome(res *http.Response) {
 	origin, s := res.Request.Header.Get("Origin"), &p.partners
+	if res.Header.Get("Access-Control-Allow-Origin") == "*" && decoy.CrossSite(res.Request) {
+		s.Lock()
+		s.any = true
+		s.Unlock()
+		return
+	}
 	if origin == "" || origin == "null" || res.Header.Get("Access-Control-Allow-Origin") != origin || !decoy.CrossSite(res.Request) || res.Request.Method != http.MethodGet {
 		return
 	}
@@ -623,13 +689,16 @@ func (p *Proxy) welcome(res *http.Response) {
 	if stop {
 		return
 	}
-	at, host := res.Request.URL.Path, res.Request.Host
+	at, host := *res.Request.URL, res.Request.Host
 	forget := func() { s.Lock(); delete(s.known, origin); s.Unlock() }
 	if !p.lookUp(func() {
 		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
-		any, err := p.decoys.WelcomesAnyone(ctx, host, at)
-		if err != nil {
+		// The same address has to let in this one and not a made-up one, or we
+		// can't be sure of anything.
+		this, err := p.decoys.Welcomes(ctx, host, at, origin)
+		any, err2 := p.decoys.Welcomes(ctx, host, at, decoy.NoSuchWebsite())
+		if err != nil || err2 != nil || (!this && !any) {
 			forget()
 			return
 		}

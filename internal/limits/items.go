@@ -38,12 +38,13 @@ const (
 	Paused = 10
 )
 
-// Visitor is who opens something. Those with a cookie are counted by themselves
-// and, together with all others like them, by their address. The rest is only
-// counted by address.
+// Visitor is who opens something. Those with a cookie or a token are counted by
+// themselves and, together with all others like them, by their address. The rest
+// is only counted by address.
 type Visitor struct {
 	Key, Addr       string
 	Regular, Cookie bool
+	Token           bool // that is what they have, and not a cookie
 	Alone           bool // has room of their own, and takes none from the others at the address
 }
 
@@ -192,8 +193,20 @@ func (s *Items) remove(who, page string, item uint64, at int64) {
 	}
 }
 
-// Came notes a visitor who came back with their cookie, whatever for. That shows
-// how many people there are at an address.
+// People is how many people have shown up at an address lately.
+func (s *Items) People(v Visitor, now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x := s.who[v.group()]
+	if x == nil || x.people == nil {
+		return 0
+	}
+	s.roll(x.people, now.UnixNano()/int64(half))
+	return x.people.count()
+}
+
+// Came notes a visitor who came back with their cookie, whatever for, or whose
+// token was accepted. That shows how many people there are at an address.
 func (s *Items) Came(v Visitor, now time.Time) {
 	if !v.Cookie {
 		return
@@ -301,25 +314,30 @@ func (s *Items) Drop(v Visitor, page string, item uint64, now time.Time) {
 	}
 }
 
-// Offence reports whether going over a limit counts against a visitor this time.
-// Asking for the same again doesn't, and a page that asks for forty things at
-// once does so once.
-func (s *Items) Offence(v Visitor, page string, item uint64, now time.Time) bool {
+// Offence notes that a visitor went over a limit. It reports whether that counts
+// this time, and how many different things were refused to all at the address.
+// Asking for the same again doesn't count, and a page that asks for forty things
+// at once does so once.
+func (s *Items) Offence(v Visitor, page string, item uint64, now time.Time) (counts bool, refused int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at := now.UnixNano() / int64(half)
-	refused := "\x00over " + page
-	if o := s.find(v.group(), refused, at); o != nil && o.has(item) {
-		return false
+	name := "\x00over " + page
+	if o := s.find(v.group(), name, at); o != nil && o.has(item) {
+		return false, o.count()
 	}
-	s.add(v.group(), refused, item, at)
+	s.add(v.group(), name, item, at)
+	refused = s.find(v.group(), name, at).count()
 	x := s.subject(v.group(), at)
+	if v.Cookie {
+		x = s.subject(v.Key, at)
+	}
 	x.since++
 	if now.Sub(x.offence) < pause && !(page == policy.Missing && x.since >= volume) {
-		return false
+		return false, refused
 	}
 	x.offence, x.since = now, 0
-	return true
+	return true, refused
 }
 
 // tidy drops a few who are gone, and if memory is full, whoever was there least
@@ -358,21 +376,30 @@ func (s *Items) drop(who string) {
 	delete(s.who, who)
 }
 
-// Over reports whether that is more than normal, and the stage up to which going
-// on counts against the visitor.
-func Over(l policy.Items, v Visitor, c Count) (over bool, upTo int) {
-	most, upTo := l.Max, 4
+// Verdict is what to make of a count.
+type Verdict int
+
+const (
+	Fine      Verdict = iota
+	OneTooFar         // this visitor has opened too much
+	AllTooFar         // all at the address together have
+)
+
+// Over reports whether that is more than normal.
+func Over(l policy.Items, v Visitor, c Count) Verdict {
+	most := l.Max
 	if v.Regular {
-		most, upTo = RegularShare*l.Max, 1
+		most = RegularShare * l.Max
+	}
+	mine := l.Own[v.Key]
+	if v.Token { // programs change those all the time
+		mine = l.Own[v.Addr]
+	}
+	if (v.Cookie || v.Alone) && c.Own > max(most, mine) {
+		return OneTooFar
 	}
 	if v.Alone {
-		if c.Own > max(most, l.Own[v.Key]) {
-			return true, upTo
-		}
-		return false, 0
-	}
-	if v.Cookie && c.Own > most {
-		return true, upTo
+		return Fine
 	}
 	// All at an address count together too, or an attacker would throw away the
 	// cookie each time, or keep a stock of old ones. Each person who comes back
@@ -383,10 +410,26 @@ func Over(l policy.Items, v Visitor, c Count) (over bool, upTo int) {
 		room = c.People * l.Max
 	}
 	if c.All > max(most+room, l.Own[strings.TrimPrefix(v.Addr, Elsewhere)]) {
-		if c.People >= 10 {
-			upTo = min(upTo, 2)
-		}
-		return true, upTo
+		return AllTooFar
 	}
-	return false, 0
+	return Fine
+}
+
+// Blame is the stage up to which going on counts. One visitor can be sure of
+// what they do. An address may be many people, and it takes a lot before it is
+// clear that it isn't.
+func Blame(l policy.Items, page string, v Visitor, c Count, how Verdict, refused int) int {
+	flood := 10 * l.Max
+	if page == policy.Missing {
+		flood = 5 * l.Max
+	}
+	switch {
+	case v.Regular:
+		return 1
+	case how == OneTooFar:
+		return 4
+	case c.People < 10 && refused >= flood:
+		return 4
+	}
+	return 1
 }

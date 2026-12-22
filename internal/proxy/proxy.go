@@ -62,6 +62,7 @@ type Proxy struct {
 	crawlers crawlers
 	hosts    hosts
 	partners partners
+	pages    pages
 	given    given
 	policy   *policy.Store
 	decoys   *decoy.Set

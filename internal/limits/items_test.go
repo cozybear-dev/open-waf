@@ -15,7 +15,7 @@ var orders = policy.Items{Max: 25, Mean: 3, Own: map[string]int{"c_boss": 500, "
 func open(s *Items, l policy.Items, v Visitor, from, n int, now time.Time) (seen int) {
 	s.Came(v, now)
 	for i := range n {
-		if _, ok := s.Take(v, "/orders/{int}", uint64(from+i), now, func(c Count) bool { over, _ := Over(l, v, c); return over }); ok {
+		if _, ok := s.Take(v, "/orders/{int}", uint64(from+i), now, func(c Count) bool { return Over(l, v, c) != Fine }); ok {
 			seen++
 		}
 	}
@@ -92,21 +92,26 @@ func TestMobileNetwork(t *testing.T) {
 
 func TestHowFarItCounts(t *testing.T) {
 	for name, c := range map[string]struct {
-		v    Visitor
-		c    Count
-		over bool
-		upTo int
+		v       Visitor
+		c       Count
+		refused int
+		how     Verdict
+		upTo    int
 	}{
-		"newcomer":                {Visitor{Key: "c_1", Addr: "a_1", Cookie: true}, Count{Own: 26, All: 26}, true, 4},
-		"regular":                 {Visitor{Key: "c_1", Addr: "a_1", Cookie: true, Regular: true}, Count{Own: 101}, true, 1},
-		"regular with neighbours": {Visitor{Key: "c_1", Addr: "a_1", Cookie: true, Regular: true}, Count{Own: 1, All: 9999, People: 400}, false, 0},
-		"no cookies":              {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 26}, true, 4},
-		"many people":             {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 400, People: 20}, true, 2},
-		"room for people":         {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 200, People: 20}, false, 0},
-		"known address":           {Visitor{Key: "a_carrier", Addr: "a_carrier", Alone: true}, Count{Own: 899}, false, 0},
+		"newcomer":                {Visitor{Key: "c_1", Addr: "a_1", Cookie: true}, Count{Own: 26, All: 26}, 1, OneTooFar, 4},
+		"newcomer in a crowd":     {Visitor{Key: "c_1", Addr: "a_1", Cookie: true}, Count{Own: 26, All: 90, People: 30}, 1, OneTooFar, 4},
+		"regular":                 {Visitor{Key: "c_1", Addr: "a_1", Cookie: true, Regular: true}, Count{Own: 101}, 9999, OneTooFar, 1},
+		"regular with neighbours": {Visitor{Key: "c_1", Addr: "a_1", Cookie: true, Regular: true}, Count{Own: 1, All: 9999, People: 400}, 0, Fine, 0},
+		"who knows":               {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 26}, 50, AllTooFar, 1},
+		"no doubt left":           {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 26}, 250, AllTooFar, 4},
+		"many people":             {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 400, People: 20}, 9999, AllTooFar, 1},
+		"room for people":         {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 200, People: 20}, 0, Fine, 0},
+		"known address":           {Visitor{Key: "a_carrier", Addr: "a_carrier", Alone: true}, Count{Own: 899}, 0, Fine, 0},
+		"program with a token":    {Visitor{Key: "t_1", Addr: "a_carrier", Cookie: true, Token: true}, Count{Own: 899, All: 899}, 0, Fine, 0},
 	} {
-		if over, upTo := Over(orders, c.v, c.c); over != c.over || upTo != c.upTo {
-			t.Errorf("%s: %t %d", name, over, upTo)
+		how := Over(orders, c.v, c.c)
+		if how != c.how || (how != Fine && Blame(orders, "/orders/{int}", c.v, c.c, how, c.refused) != c.upTo) {
+			t.Errorf("%s: %d, up to stage %d", name, how, Blame(orders, "/orders/{int}", c.v, c.c, how, c.refused))
 		}
 	}
 }
@@ -171,7 +176,7 @@ func TestManyRegularsAtOneAddress(t *testing.T) {
 func TestOffences(t *testing.T) {
 	s, v, n := NewItems(), Visitor{Key: "a_1", Addr: "a_1"}, 0
 	count := func(page string, item int, at time.Duration) {
-		if s.Offence(v, page, uint64(item), t0.Add(at)) {
+		if counts, _ := s.Offence(v, page, uint64(item), t0.Add(at)); counts {
 			n++
 		}
 	}
@@ -270,7 +275,7 @@ func TestShopWithManyCategories(t *testing.T) {
 		now := t0.Add(time.Duration(n) * time.Second)
 		s.Came(v, now)
 		page := fmt.Sprintf("/c%d/{int}", rng.IntN(400))
-		if _, ok := s.Take(v, page, uint64(n), now, func(c Count) bool { over, _ := Over(orders, v, c); return over }); !ok {
+		if _, ok := s.Take(v, page, uint64(n), now, func(c Count) bool { return Over(orders, v, c) != Fine }); !ok {
 			t.Fatalf("request %d refused", n)
 		}
 	}

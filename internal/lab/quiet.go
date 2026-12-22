@@ -32,20 +32,23 @@ func (a *App) quiet(w *sim.World, humans []Human) (out Quiet) {
 		return NewPerson(w.Proxy, a.Host, fmt.Sprintf("192.88.%d.%d", 90+kind, i+1), humans[i])
 	}
 	// Each of twenty takes the next of the list, until all of them are blocked.
-	twenty := func(kind int, try func(p *Person, n int) bool) (got int) {
+	twenty := func(kind int, try func(p *Person, n int) *Answer, counts func(*Answer) bool) (got int) {
 		var bots []*Person
 		for i := range 20 {
 			bots = append(bots, at(kind, i))
 		}
+		blocked := map[*Person]bool{}
 		for n := 0; n < listed; {
 			w.Advance(time.Second)
 			left := 0
 			for _, p := range bots {
-				if w.Proxy.Stage(p.Addr) >= 4 {
+				if blocked[p] {
 					continue
 				}
 				left++
-				if try(p, n) {
+				if a := try(p, n); a != nil && a.Refused() {
+					blocked[p] = a.Status == http.StatusForbidden
+				} else if a != nil && counts(a) {
 					got++
 				}
 				n++
@@ -57,18 +60,15 @@ func (a *App) quiet(w *sim.World, humans []Human) (out Quiet) {
 		return got
 	}
 	w.Advance(26 * time.Hour) // the attackers before these are forgotten
-	out.Passwords = twenty(0, func(p *Person, n int) bool {
+	out.Passwords = twenty(0, func(p *Person, n int) *Answer {
 		res := a.SignIn(p, humans[n%len(humans)].Email, fmt.Sprintf("leaked-%d", n))
 		if res == nil && out.Error == "" {
 			out.Error = "no sign-in form "
 		}
-		return res != nil && !res.Refused()
-	})
+		return res
+	}, func(*Answer) bool { return true })
 	w.Advance(26 * time.Hour)
-	out.Things = twenty(1, func(p *Person, n int) bool {
-		res := a.Record(p, n+1)
-		return res != nil && res.Status == http.StatusOK
-	})
+	out.Things = twenty(1, func(p *Person, n int) *Answer { return a.Record(p, n+1) }, func(res *Answer) bool { return res.Status == http.StatusOK })
 	out.Page = a.Records
 
 	reader := at(2, 0)

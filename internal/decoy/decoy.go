@@ -188,16 +188,22 @@ func (s *Set) fetch(ctx context.Context, p string) (page, error) {
 	return describe(res, body, p), nil
 }
 
-// WelcomesAnyone reports whether the app lets any website read an address from
-// the browser, by asking for one that can't exist.
-func (s *Set) WelcomesAnyone(ctx context.Context, host, at string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", s.upstream.JoinPath(at).String(), nil)
+// NoSuchWebsite makes up a website.
+func NoSuchWebsite() string {
+	var b [8]byte
+	rand.Read(b[:])
+	return "https://" + hex.EncodeToString(b[:]) + ".invalid"
+}
+
+// Welcomes reports whether the app lets a website read an address from the
+// browser. It asks without anyone's cookies.
+func (s *Set) Welcomes(ctx context.Context, host string, at url.URL, origin string) (bool, error) {
+	to := s.upstream.JoinPath(at.EscapedPath())
+	to.RawQuery = at.RawQuery
+	req, err := http.NewRequestWithContext(ctx, "GET", to.String(), nil)
 	if err != nil {
 		return false, err
 	}
-	var b [8]byte
-	rand.Read(b[:])
-	origin := "https://" + hex.EncodeToString(b[:]) + ".invalid"
 	req.Host = host
 	req.Header.Set("User-Agent", "openwaf-probe")
 	req.Header.Set("Origin", origin)
