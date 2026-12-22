@@ -224,6 +224,13 @@ func (a page) same(b page) bool {
 
 func normal(p string) string { return strings.ToLower(path.Clean("/" + p)) }
 
+// Ready reports whether a bait path has been looked for, and the app doesn't
+// have it.
+func (s *Set) Ready(at string) bool {
+	k := s.known.Load()
+	return k.missing != nil && k.bait[normal(at)] && !k.real[normal(at)]
+}
+
 // Active counts the bait paths the app doesn't have.
 func (s *Set) Active() int { k := s.known.Load(); return len(k.bait) - len(k.real) }
 

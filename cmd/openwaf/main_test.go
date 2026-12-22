@@ -197,3 +197,17 @@ func TestRefusals(t *testing.T) {
 		t.Errorf("status doesn't say that it only watches: %s", out)
 	}
 }
+
+func TestCaughtInWords(t *testing.T) {
+	for _, c := range []struct {
+		in   learn.Caught
+		want string
+	}{
+		{learn.Caught{}, "nobody took it"},
+		{learn.Caught{Visitors: 9, By: map[string]int{"/.env": 6, "link": 6, "secret": 1, "/dump.sql": 1}}, "9 visitors caught, most of them by /.env (6), the hidden link (6), /dump.sql (1)"},
+	} {
+		if got := caught(c.in); got != c.want {
+			t.Errorf("%q", got)
+		}
+	}
+}

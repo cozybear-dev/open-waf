@@ -625,11 +625,10 @@ func (t *Tuner) newBait(w *learn.Window) (out []Proposal) {
 
 // misleading finds bait that regular visitors keep walking into.
 func (t *Tuner) misleading(w *learn.Window) (out []Proposal) {
-	for _, at := range t.bait() {
+	off := slices.Concat(t.base.NoTraps, t.st.NoTraps)
+	for _, at := range slices.Concat(t.bait(), t.cfg.Honeytokens.Paths, policy.Traps) {
 		p := Proposal{Kind: "retire_bait", Path: at}
-		// What was taken over from attackers was a guess, so that goes sooner.
-		wrong := w.Astray(at) >= w.Need || (slices.Contains(t.st.Bait, at) && !hiddenPath(at) && w.Fooled(at))
-		if wrong && t.possible(p, t.now()) && len(out) < perKind {
+		if !slices.Contains(off, at) && t.leadsAstray(w, at) && t.possible(p, t.now()) && len(out) < perKind {
 			p.Why = "visitors who do nothing else wrong keep asking for it, so a link or a program leads them there"
 			out = append(out, p)
 		}
@@ -637,8 +636,22 @@ func (t *Tuner) misleading(w *learn.Window) (out []Proposal) {
 	return out
 }
 
+// leadsAstray reports whether bait catches visitors who mean no harm.
+func (t *Tuner) leadsAstray(w *learn.Window, at string) bool {
+	// What was taken over from attackers was a guess, so that goes sooner. So do
+	// traps in pages: regulars don't get those, so only newcomers can tell.
+	guess := slices.Contains(policy.Traps, at) || (slices.Contains(t.st.Bait, at) && !hiddenPath(at))
+	return w.Astray(at) >= w.Need || (guess && w.Fooled(at))
+}
+
 func (t *Tuner) isBait(path string) bool {
-	return slices.ContainsFunc(t.bait(), func(d string) bool { return strings.EqualFold(d, path) })
+	return slices.ContainsFunc(slices.Concat(t.bait(), t.cfg.Honeytokens.Paths), func(d string) bool { return strings.EqualFold(d, path) })
+}
+
+// separate reports whether bait isn't in the policy's list, but in pages or in
+// the settings. It can only be switched off by name.
+func (t *Tuner) separate(bait string) bool {
+	return slices.Contains(policy.Traps, bait) || slices.Contains(t.cfg.Honeytokens.Paths, bait)
 }
 
 // advise says what it thinks of the changes that are waiting for the operator.

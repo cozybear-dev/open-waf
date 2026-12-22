@@ -102,3 +102,18 @@ func TestMode(t *testing.T) {
 		t.Error("an unknown mode was accepted")
 	}
 }
+
+func TestOwnBait(t *testing.T) {
+	c := Default()
+	c.Upstream = "http://app"
+	c.Honeytokens.Paths = []string{"/old-admin", "/api/internal/export.csv"}
+	if err := c.Validate(); err != nil {
+		t.Error(err)
+	}
+	for _, bad := range []string{"", "/", "//", "old-admin", "/a b", "/a?x=1", "https://x/y", "/../"} {
+		c.Honeytokens.Paths = []string{bad}
+		if c.Validate() == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}

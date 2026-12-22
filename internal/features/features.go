@@ -612,6 +612,9 @@ func secretName(name string) bool {
 	return false
 }
 
+// SecretName reports whether a name is that of a password, key or the like.
+func SecretName(name string) bool { return secretName(name) }
+
 // splitName breaks user[newPassword], new_password and newPassword into words.
 func splitName(name string) []string {
 	var words []string

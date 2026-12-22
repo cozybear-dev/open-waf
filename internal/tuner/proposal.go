@@ -218,7 +218,7 @@ func (t *Tuner) check(p Proposal, now time.Time) error {
 			return err
 		}
 	case "add_bait", "retire_bait":
-		if !reBait.MatchString(p.Path) {
+		if !reBait.MatchString(p.Path) && !(p.Kind == "retire_bait" && t.separate(p.Path)) {
 			return fmt.Errorf("the path must be plain, such as /old-admin")
 		}
 	case "merge":
@@ -373,6 +373,18 @@ func (t *Tuner) consider(w *learn.Window, now time.Time) map[string]policy.Patte
 				}
 			}
 			switch at := slices.Index(t.st.Bait, f.Path); {
+			case t.separate(f.Path):
+				switch {
+				case slices.Contains(t.st.NoTraps, f.Path) || slices.Contains(t.base.NoTraps, f.Path):
+					done(false, "it is off already")
+				case !t.leadsAstray(w, f.Path):
+					done(false, "hardly any real visitor ends up there, so it does little harm")
+				default:
+					t.st.NoTraps = append(t.st.NoTraps, f.Path)
+					t.st.Added[unbaited(f.Path)] = now
+					t.note("", "no longer bait: "+f.Path, "the analyst: "+f.Why)
+					done(true, "")
+				}
 			case at >= 0:
 				t.st.Bait = slices.Delete(t.st.Bait, at, at+1)
 				t.note("", "no longer bait: "+f.Path, "the analyst: "+f.Why)
@@ -550,6 +562,13 @@ func (t *Tuner) expire(w *learn.Window, now time.Time) {
 		t.note("", "bait again: "+path, "regular visitors no longer ask for it")
 		return true
 	})
+	t.st.NoTraps = slices.DeleteFunc(t.st.NoTraps, func(name string) bool {
+		if t.separate(name) && (!old(unbaited(name)) || t.leadsAstray(w, name)) {
+			return false
+		}
+		t.note("", "bait again: "+name, "a month has passed")
+		return true
+	})
 	for id, h := range t.st.Held {
 		if h.Next != nil && now.Sub(h.Since) > lasts {
 			delete(t.st.Held, id)
@@ -563,12 +582,12 @@ func (t *Tuner) expire(w *learn.Window, now time.Time) {
 	for _, p := range t.st.Bait {
 		keep[baited(p)] = true
 	}
-	for _, p := range t.st.NoBait {
+	for _, p := range slices.Concat(t.st.NoBait, t.st.NoTraps) {
 		keep[unbaited(p)] = true
 	}
 	maps.DeleteFunc(t.st.Added, func(k string, _ time.Time) bool { return !keep[k] })
 	for i := range t.st.Proposals {
-		if f := &t.st.Proposals[i]; f.Status == "in force" && (f.Kind == "exclude" || f.Kind == "add_bait" || (f.Kind == "retire_bait" && slices.Contains(t.base.Decoys, f.Path))) && !t.inForce(*f) {
+		if f := &t.st.Proposals[i]; f.Status == "in force" && (f.Kind == "exclude" || f.Kind == "add_bait" || (f.Kind == "retire_bait" && (slices.Contains(t.base.Decoys, f.Path) || t.separate(f.Path)))) && !t.inForce(*f) {
 			t.settle(f.ID, "ended", "")
 		}
 	}
@@ -806,7 +825,8 @@ func (t *Tuner) Undo(id string) error {
 		t.st.Bait = slices.DeleteFunc(t.st.Bait, func(d string) bool { return d == f.Path })
 	case "retire_bait":
 		t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return d == f.Path })
-		if !t.isBait(f.Path) { // the analyst had added it itself
+		t.st.NoTraps = slices.DeleteFunc(t.st.NoTraps, func(d string) bool { return d == f.Path })
+		if !t.separate(f.Path) && !t.isBait(f.Path) { // the analyst had added it itself
 			t.st.Bait = append(t.st.Bait, f.Path)
 			t.st.Added[baited(f.Path)] = t.now()
 		}

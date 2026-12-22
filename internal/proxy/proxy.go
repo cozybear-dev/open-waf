@@ -55,6 +55,7 @@ type Proxy struct {
 	ids      *clients.Identifier
 	tracker  *clients.Tracker
 	features *features.Extractor
+	traps    *decoy.Traps
 	policy   *policy.Store
 	decoys   *decoy.Set
 	breaker  *breaker.Breaker
@@ -99,6 +100,7 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		ids:       clients.NewIdentifier(keys.Cookie, cfg.ProxyPrefixes(), cfg.IdentityHeader),
 		tracker:   clients.NewTracker(maxClients),
 		features:  features.New(keys.Hash),
+		traps:     decoy.NewTraps(keys.Traps),
 		aside:     make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2)), // leave cores free for forwarding
 		bodyIdle:  20 * time.Second,
 		holding:   map[string]int64{},
@@ -132,7 +134,7 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		ForceAttemptHTTP2:     true,
 	}
 	p.decoys = decoy.New(cfg.UpstreamURL(), transport)
-	p.decoys.Probe(unprobed, p.policy.Current().Decoys) // learn the list; the app is asked later
+	p.decoys.Probe(unprobed, p.baits()) // learn the list; the app is asked later
 	if off, _ := os.ReadFile(p.cookieOffPath()); !cfg.Honeytokens.Cookie || string(off) == p.policy.Current().DecoyCookie {
 		p.decoys.DisableCookie()
 	}
@@ -208,6 +210,7 @@ type call struct {
 	late     chan verdict // the backstop's answer, if it is still working
 	reserved int64        // bytes claimed for inspecting the body
 	bait     string       // the bait path asked for; the app's answer decides if it counts
+	trap     string       // the planted link followed
 	hasDecoy bool         // came with a cookie of the decoy's name
 	trusted  bool         // from a trusted source
 	watched  bool         // would have been refused, and only passes because we are watching
@@ -309,7 +312,9 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 		c.ev.After = d.Stage
 		return &refusal{"block", http.StatusForbidden, d.Until}
 	}
-	c.bait = p.decoys.Path(r)
+	if c.bait = p.decoys.Path(r); c.bait == "" && !decoy.Foreign(r) {
+		c.trap = p.traps.Kind(r.URL.Path, c.now, c.id.Addr)
+	}
 	if d.Stage >= 2 && !p.tracker.Allow(c.id, c.now) {
 		c.ev.Reasons = append(c.ev.Reasons, "too-fast")
 		return &refusal{"slow", http.StatusTooManyRequests, c.now.Add(time.Second)}
@@ -326,6 +331,9 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 	c.values = values(in.Fields, c.ev.Fields)
 	for _, o := range in.Others {
 		c.others = append(c.others, policy.Place{Shape: o.Route, Vars: values(o.Vars, p.describe(o.Vars))})
+	}
+	if owner, ok := p.usesSecret(r, in); ok && !c.trusted {
+		return p.exposed(c, owner)
 	}
 	if slices.Contains(in.Ambiguities, "unread_body") && c.pol.BlocksBody(r.Method, in.Route, c.values, c.others...) {
 		return &refusal{"busy", http.StatusServiceUnavailable, c.now.Add(2 * time.Second)}
@@ -508,7 +516,15 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 		pr.Out.URL.Opaque = raw
 	}
 	c, _ := pr.In.Context().Value(callKey{}).(*call)
-	if c != nil && c.bait != "" {
+	if c != nil && p.mayPlant(c, pr.In) {
+		// Something can only be added to what we can read.
+		if strings.Contains(pr.In.Header.Get("Accept-Encoding"), "gzip") {
+			pr.Out.Header.Set("Accept-Encoding", "gzip")
+		} else {
+			pr.Out.Header.Del("Accept-Encoding")
+		}
+	}
+	if c != nil && (c.bait != "" || p.isRobots(pr.In)) {
 		// The answer will be compared, so it has to come plain and whole.
 		for _, h := range []string{"Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range"} {
 			pr.Out.Header.Del(h)
@@ -548,10 +564,18 @@ func (p *Proxy) respond(res *http.Response) error {
 	if c == nil || c.watched {
 		return nil
 	}
-	action := "pass"
-	if c.bait != "" && p.decoys.Confirms(c.bait, res) {
+	action, status := "pass", res.StatusCode
+	if c.trap != "" {
 		action = "decoy"
-		p.caught(c, res.Request.UserAgent())
+		p.caught(c, c.trap, res.Request.UserAgent())
+	} else if c.bait != "" && p.decoys.Confirms(c.bait, res) {
+		action = "decoy"
+		what := c.bait
+		if what == p.traps.Folder() {
+			what = "robots" // the only place that names it
+		}
+		p.caught(c, what, res.Request.UserAgent())
+		p.makeUp(c, res)
 	} else if res.StatusCode < 400 && c.id.Key != "" {
 		p.tracker.Success(c.id, c.now)
 	}
@@ -566,16 +590,23 @@ func (p *Proxy) respond(res *http.Response) error {
 			}
 		}
 	}
+	if action == "pass" {
+		if p.mayPlant(c, res.Request) {
+			p.plant(c, res)
+		} else if p.isRobots(res.Request) {
+			p.keepOut(c, res)
+		}
+	}
 	p.introduce(c, res)
-	p.record(c, action, res.StatusCode)
+	p.record(c, action, status)
 	return nil
 }
 
 // caught charges a client for opening bait. A search engine may have been led
 // there by a link on someone else's site, so a claim to be one is checked first,
 // after the answer is on its way.
-func (p *Proxy) caught(c *call, userAgent string) {
-	kind := "decoy:" + c.bait
+func (p *Proxy) caught(c *call, what, userAgent string) {
+	kind := "decoy:" + what
 	c.ev.Reasons = append(c.ev.Reasons, kind)
 	id, now := c.id, c.now
 	charge := func() { p.tracker.Charge(id, clients.Evidence{Kind: kind, Stage: 4}, now) }
@@ -719,7 +750,15 @@ func refuse(w http.ResponseWriter, r *http.Request, c *call, no *refusal) {
 
 // Probe checks which decoys are safe to use with this app.
 func (p *Proxy) Probe(ctx context.Context) error {
-	return p.decoys.Probe(ctx, p.policy.Current().Decoys)
+	return p.decoys.Probe(ctx, p.baits())
+}
+
+// baits lists the bait paths: those of the policy, those in the settings, and
+// the folder that the traps in pages lead to.
+func (p *Proxy) baits() []string {
+	pol := p.policy.Current()
+	own := slices.DeleteFunc(slices.Clone(p.cfg.Honeytokens.Paths), func(at string) bool { return slices.Contains(pol.NoTraps, at) })
+	return append(slices.Concat(pol.Decoys, own), p.traps.Folder())
 }
 
 // Reload reads the policy file again. On any problem the current policy stays.

@@ -12,10 +12,14 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+var reBait = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{1,199}$`)
 
 type Config struct {
 	Listen          string      `yaml:"listen"`
@@ -57,8 +61,10 @@ type Backstop struct {
 }
 
 type Honeytokens struct {
-	InjectHTML bool `yaml:"inject_html"`
-	Cookie     bool `yaml:"cookie"`
+	Paths       []string `yaml:"paths"`        // more bait, next to what is built in
+	InjectHTML  bool     `yaml:"inject_html"`  // traps in pages and robots.txt
+	FakeSecrets bool     `yaml:"fake_secrets"` // made-up passwords in bait files
+	Cookie      bool     `yaml:"cookie"`
 }
 
 func Default() *Config {
@@ -70,7 +76,7 @@ func Default() *Config {
 		MaxInspectBytes: 1 << 20,
 		EventsMaxMB:     2048,
 		Backstop:        Backstop{Mode: "shadow"},
-		Honeytokens:     Honeytokens{InjectHTML: true, Cookie: true},
+		Honeytokens:     Honeytokens{InjectHTML: true, FakeSecrets: true, Cookie: true},
 		Analyst:         true,
 	}
 }
@@ -110,6 +116,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Mode != "protect" && c.Mode != "watch" {
 		return fmt.Errorf("mode: %q must be protect or watch", c.Mode)
+	}
+	for _, at := range c.Honeytokens.Paths {
+		if !reBait.MatchString(at) || path.Clean(at) == "/" {
+			return fmt.Errorf("honeytokens.paths: %q must be a path that your app doesn't have, such as /old-admin", at)
+		}
 	}
 	if c.OnError != "open" && c.OnError != "closed" {
 		return fmt.Errorf("on_error: %q must be open or closed", c.OnError)

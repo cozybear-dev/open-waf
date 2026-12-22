@@ -166,7 +166,7 @@ func (c *Person) Clean() bool {
 
 // Attacker reports whether there is no doubt left.
 func (c *Person) Attacker() bool {
-	return slices.Contains(c.Decoys, "decoy-cookie") || len(c.Decoys) >= 2
+	return slices.Contains(c.Decoys, "decoy-cookie") || slices.Contains(c.Decoys, "decoy-secret") || len(c.Decoys) >= 2
 }
 
 // Miss is a mismatch with a rule, and who caused it.
@@ -217,6 +217,12 @@ type Refusals struct {
 	Regulars int `json:"regulars"` // those of them who are established and did nothing worse
 }
 
+// Caught is who fell for bait in the last 30 days.
+type Caught struct {
+	Visitors int            `json:"visitors"`
+	By       map[string]int `json:"by,omitempty"` // path, trap, "cookie" or "secret"
+}
+
 // Window is the evidence of the last 30 days.
 type Window struct {
 	Refused  Refusals // in the last 7 days
@@ -227,6 +233,7 @@ type Window struct {
 	Hits     []Hit
 	Names    map[string]Names // by path
 	Bait     map[string]int   // visitors caught, by path
+	Caught   Caught
 
 	visited map[string]bool // addresses, in lower case, that real visitors asked for
 	lost    map[string]*asked
@@ -305,8 +312,13 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 			}
 		}
 	}
+	w.Caught.By = map[string]int{}
 	for _, p := range w.people {
+		if len(p.Decoys) > 0 {
+			w.Caught.Visitors++
+		}
 		for _, d := range p.Decoys {
+			w.Caught.By[strings.TrimLeft(strings.TrimPrefix(d, "decoy"), ":-")]++
 			if at, ok := strings.CutPrefix(d, "decoy:"); ok {
 				w.Bait[at]++
 				if len(p.Decoys) == 1 && !p.Hostile() && (p.Est || (p.OK >= busyClient && !p.Alarm)) {

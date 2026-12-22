@@ -281,6 +281,13 @@ func (t *Tracker) Charge(id Identity, ev Evidence, now time.Time) {
 	t.get(id.Addr, now).charge(ev, now)
 }
 
+// ChargeAddr records evidence against an address, whoever is using it now.
+func (t *Tracker) ChargeAddr(addr string, ev Evidence, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.get(addr, now).charge(ev, now)
+}
+
 // Success records that the app accepted a request.
 func (t *Tracker) Success(id Identity, now time.Time) {
 	t.mu.Lock()

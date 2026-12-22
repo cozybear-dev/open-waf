@@ -13,7 +13,7 @@ import (
 )
 
 // Keys are made on first run and never leave the machine.
-type Keys struct{ Cookie, Hash []byte }
+type Keys struct{ Cookie, Hash, Traps []byte }
 
 func LoadKeys(dir string) (Keys, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -43,5 +43,5 @@ func LoadKeys(dir string) (Keys, error) {
 		m.Write([]byte(label))
 		return m.Sum(nil)
 	}
-	return Keys{Cookie: sub("cookie"), Hash: sub("hash")}, nil
+	return Keys{Cookie: sub("cookie"), Hash: sub("hash"), Traps: sub("traps")}, nil
 }

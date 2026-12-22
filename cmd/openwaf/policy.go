@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -142,6 +143,7 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 		return err
 	}
 	fmt.Fprintf(w, "%s\t%s in the last week\n", map[bool]string{false: "Refused", true: "Would refuse"}[cfg.Watching()], refusals(s.Refused))
+	fmt.Fprintf(w, "Bait\t%s in the last month\n", caught(s.Caught))
 	if time.Now().Before(b.Release) {
 		fmt.Fprintf(w, "Release\tsettling in until %s\n", b.Release.Local().Format("2 Jan 15:04"))
 	}
@@ -183,6 +185,26 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 	return nil
 }
 
+// bait puts a piece of bait in words, from the name it has in the logs.
+func bait(name string) string {
+	if s, ok := map[string]string{"link": "the hidden link", "comment": "the hidden comment", "robots": "robots.txt", "cookie": "the bait cookie", "secret": "a made-up password"}[name]; ok {
+		return s
+	}
+	return name
+}
+
+func caught(c learn.Caught) string {
+	if c.Visitors == 0 {
+		return "nobody took it"
+	}
+	names := slices.SortedFunc(maps.Keys(c.By), func(a, b string) int { return cmp.Or(c.By[b]-c.By[a], strings.Compare(a, b)) })
+	var most []string
+	for _, n := range names[:min(3, len(names))] {
+		most = append(most, fmt.Sprintf("%s (%d)", bait(n), c.By[n]))
+	}
+	return fmt.Sprintf("%d visitors caught, most of them by %s", c.Visitors, strings.Join(most, ", "))
+}
+
 func refusals(r learn.Refusals) string {
 	switch {
 	case r.Requests == 0:
@@ -206,7 +228,7 @@ func line(p tuner.Filed) string {
 	case "add_bait":
 		what = "use " + p.Path + " as bait"
 	case "retire_bait":
-		what = "stop using " + p.Path + " as bait"
+		what = "stop using " + bait(p.Path) + " as bait"
 	case "merge":
 		what = "treat the pages under " + p.Path + " as one"
 	}

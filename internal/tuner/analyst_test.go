@@ -1,7 +1,10 @@
 package tuner
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -517,5 +520,67 @@ func TestFieldsWithoutARule(t *testing.T) {
 	}
 	if _, ok := at("query:q"); ok || s.rule("GET /find|query:q") == nil {
 		t.Errorf("no rule: %s", s.log())
+	}
+}
+
+// Traps in pages are only given to newcomers, so newcomers decide about those.
+func TestTrapsThatCatchPeople(t *testing.T) {
+	s := newAnalyzed(t)
+	s.cfg.Honeytokens.Paths = []string{"/Old-Prices", "/payroll"}
+	s.market(1)
+	for n := range 4 {
+		for range 5 {
+			s.send(7100+10*n, "GET", "/list", "query:sort", "price")
+		}
+		s.asks(7100+10*n, "/x", false, "decoy:link")
+		s.send(7200+10*n, "GET", "/list", "query:sort", "price") // scanners hardly look around
+		s.asks(7200+10*n, "/y", false, "decoy:comment")
+		s.asks(7300+10*n, "/payroll", false, "decoy:/payroll")
+	}
+	for n := range 8 {
+		s.asks(2*n, "/old-prices", true, "decoy:/old-prices")
+	}
+	s.market(1.5)
+	if off := s.pol.Current().NoTraps; !slices.Equal(off, []string{"/Old-Prices", "link"}) {
+		t.Fatalf("%v\n%v", off, s.proposed("retire_bait"))
+	}
+	s.restart()
+	s.market(1)
+	if off := s.pol.Current().NoTraps; len(off) != 2 {
+		t.Errorf("%v after a restart", off)
+	}
+	id := ""
+	for _, f := range s.tuner.Status().Proposals {
+		if f.Path == "link" {
+			id = f.ID
+		}
+	}
+	if err := s.tuner.Undo(id); err != nil {
+		t.Error(err)
+	}
+	s.pol.Reload()
+	if off := s.pol.Current().NoTraps; !slices.Equal(off, []string{"/Old-Prices"}) {
+		t.Errorf("%v after undoing one", off)
+	}
+	s.step(32 * day)
+	if off := s.pol.Current().NoTraps; len(off) != 0 || slices.Contains(s.pol.Current().Decoys, "link") {
+		t.Errorf("%v after a month", off)
+	}
+}
+
+// What the operator switches off in the policy file stays off.
+func TestTrapsSwitchedOffByHand(t *testing.T) {
+	s := newAnalyzed(t)
+	s.market(1)
+	path := filepath.Join(s.cfg.DataDir, "policy", "current.json")
+	pol := *s.pol.Current()
+	pol.Version, pol.NoTraps = max(1, pol.Version), []string{"comment"}
+	b, _ := json.Marshal(pol)
+	os.WriteFile(path, b, 0o600)
+	s.restart()
+	s.market(1)
+	s.step(32 * day)
+	if off := s.pol.Current().NoTraps; !slices.Equal(off, []string{"comment"}) {
+		t.Errorf("%v", off)
 	}
 }

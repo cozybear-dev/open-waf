@@ -271,3 +271,13 @@ func TestAttackRulesLookAtWhatATemporaryRuleRefuses(t *testing.T) {
 		}
 	}
 }
+
+// put gives a proxy a policy.
+func put(t *testing.T, p *Proxy, pol *policy.Policy) {
+	t.Helper()
+	b, _ := json.Marshal(pol)
+	os.WriteFile(p.policyPath(), b, 0o600)
+	if err := p.Reload(); err != nil {
+		t.Fatal(err)
+	}
+}

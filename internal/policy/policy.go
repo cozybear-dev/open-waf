@@ -18,6 +18,7 @@ type Policy struct {
 	Version     int         `json:"version"`
 	Decoys      []string    `json:"decoys,omitempty"`       // paths nobody has a reason to open
 	DecoyCookie string      `json:"decoy_cookie,omitempty"` // name of a cookie nobody has a reason to change
+	NoTraps     []string    `json:"no_traps,omitempty"`     // what is off of Traps, and of the bait paths in the settings
 	Exclusions  []Exclusion `json:"exclusions,omitempty"`
 
 	Routes   map[string]*Route `json:"routes,omitempty"`   // "GET /orders/{int}"
@@ -32,6 +33,9 @@ type Policy struct {
 	loose         *node
 	looseCollapse Collapser
 }
+
+// Traps are the kinds of bait that openwaf puts in pages and in robots.txt.
+var Traps = []string{"comment", "link", "robots"}
 
 // Exclusion switches off one backstop rule on one route.
 type Exclusion struct {

@@ -133,7 +133,7 @@ func TestDecoyThenBlock(t *testing.T) {
 	if w := do(p, "GET", "/", attacker, ""); w.Code != 200 {
 		t.Fatalf("first page: %d", w.Code)
 	}
-	if w := do(p, "GET", "/.env", attacker, ""); w.Code != 404 {
+	if w := do(p, "GET", "/server-status", attacker, ""); w.Code != 404 { // one without a made-up file
 		t.Fatalf("decoy: %d, want an ordinary 404", w.Code)
 	}
 	w := do(p, "GET", "/", attacker, "", "Accept", "text/html")
@@ -143,7 +143,7 @@ func TestDecoyThenBlock(t *testing.T) {
 	}
 	p.Sync()
 	e, err := events.Find(filepath.Join(p.cfg.DataDir, "events"), ref)
-	if err != nil || e.Action != "block" || e.Stage != 4 || !strings.Contains(strings.Join(e.Reasons, " "), "decoy:/.env") {
+	if err != nil || e.Action != "block" || e.Stage != 4 || !strings.Contains(strings.Join(e.Reasons, " "), "decoy:/server-status") {
 		t.Fatalf("%+v %v", e, err)
 	}
 	if w := do(p, "GET", "/", visitor, ""); w.Code != 200 {

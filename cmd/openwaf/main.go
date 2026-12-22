@@ -157,10 +157,18 @@ var actions = map[string]string{
 
 func describe(reason string) string {
 	switch path, isDecoy := strings.CutPrefix(reason, "decoy:"); {
+	case path == "comment":
+		return "opened an address that is only in a hidden comment openwaf puts in pages"
+	case path == "link":
+		return "followed a link that openwaf hides in pages"
+	case path == "robots":
+		return "opened the address that robots.txt asks to stay away from"
 	case isDecoy:
-		return "opened the decoy path " + path
+		return "opened the bait path " + path
 	case reason == "decoy-cookie":
-		return "changed the decoy cookie"
+		return "changed the bait cookie"
+	case reason == "decoy-secret":
+		return "used a made-up password from a bait file"
 	case reason == "second-opinion":
 		return "sent something unusual for that field, which the attack rules recognised"
 	case reason == "too-unusual":

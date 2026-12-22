@@ -106,6 +106,7 @@ type state struct {
 	Visitors int                  `json:"visitors,omitempty"` // in the last week
 	Need     int                  `json:"need,omitempty"`
 	Refused  learn.Refusals       `json:"refused"` // in the last week
+	Caught   learn.Caught         `json:"caught"`
 
 	Proposals  []Filed              `json:"proposals,omitempty"`
 	Filed      int                  `json:"filed,omitempty"`      // for numbering
@@ -113,6 +114,7 @@ type state struct {
 	Merged     []string             `json:"merged,omitempty"`     // paths merged on a proposal
 	Bait       []string             `json:"bait,omitempty"`       // added on a proposal
 	NoBait     []string             `json:"no_bait,omitempty"`    // and taken out
+	NoTraps    []string             `json:"no_traps,omitempty"`   // the same for traps in pages and bait from the settings
 	Exclusions []policy.Exclusion   `json:"exclusions,omitempty"` // added on a proposal
 	Temporary  []Temporary          `json:"temporary,omitempty"`
 	Added      map[string]time.Time `json:"added,omitempty"` // when bait and exclusions were

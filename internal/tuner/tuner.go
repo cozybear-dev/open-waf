@@ -78,6 +78,7 @@ func New(cfg *config.Config, now func() time.Time) (*Tuner, error) {
 	t.st.Exclusions = slices.DeleteFunc(t.st.Exclusions, func(e policy.Exclusion) bool { return !slices.Contains(t.policy.Exclusions, e) })
 	t.st.Bait = slices.DeleteFunc(t.st.Bait, func(d string) bool { return !slices.Contains(t.policy.Decoys, d) })
 	t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return slices.Contains(t.policy.Decoys, d) })
+	t.st.NoTraps = slices.DeleteFunc(t.st.NoTraps, func(d string) bool { return !slices.Contains(t.policy.NoTraps, d) })
 	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return !hasPattern(t.policy, x.ID) })
 	t.base = t.own(t.policy)
 	// After a crash between writing the policy and writing the state.
@@ -130,6 +131,11 @@ func (t *Tuner) own(p *policy.Policy) *policy.Policy {
 			b.Decoys = append(b.Decoys, d)
 		}
 	}
+	for _, d := range p.NoTraps {
+		if !slices.Contains(t.st.NoTraps, d) {
+			b.NoTraps = append(b.NoTraps, d)
+		}
+	}
 	for _, e := range p.Exclusions {
 		if !slices.Contains(t.st.Exclusions, e) {
 			b.Exclusions = append(b.Exclusions, e)
@@ -151,7 +157,7 @@ func (t *Tuner) bait() (out []string) {
 // build writes the rules out as a policy. The operator's own bait and
 // exclusions stay as they are.
 func (t *Tuner) build() *policy.Policy {
-	p := &policy.Policy{Version: t.policy.Version, Decoys: t.bait(), DecoyCookie: t.base.DecoyCookie, Exclusions: append(slices.Clone(t.base.Exclusions), t.st.Exclusions...),
+	p := &policy.Policy{Version: t.policy.Version, Decoys: t.bait(), DecoyCookie: t.base.DecoyCookie, NoTraps: append(slices.Clone(t.base.NoTraps), t.st.NoTraps...), Exclusions: append(slices.Clone(t.base.Exclusions), t.st.Exclusions...),
 		Routes: map[string]*policy.Route{}, Collapse: t.st.Collapse}
 	for _, x := range t.st.Temporary {
 		p.Temporary = append(p.Temporary, x.Pattern)
@@ -258,6 +264,7 @@ type Status struct {
 	Visitors int
 	Need     int
 	Refused  learn.Refusals // in the last week
+	Caught   learn.Caught   // in the last month
 	Rules    map[string]Life
 	Held     []Held
 	Log      []Change
@@ -274,7 +281,7 @@ func (t *Tuner) Status() Status {
 }
 
 func (s *state) status(version int) Status {
-	out := Status{Version: version, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Refused: s.Refused, Rules: map[string]Life{}, Log: slices.Clone(s.Log),
+	out := Status{Version: version, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Refused: s.Refused, Caught: s.Caught, Rules: map[string]Life{}, Log: slices.Clone(s.Log),
 		Proposals: slices.Clone(s.Proposals), Looked: s.Looked, Temporary: slices.Clone(s.Temporary)}
 	for k, l := range s.Rules {
 		out.Rules[k] = *l
@@ -408,6 +415,7 @@ func (t *Tuner) Rollback(version int) error {
 	t.st.Exclusions = slices.DeleteFunc(t.st.Exclusions, func(e policy.Exclusion) bool { return !slices.Contains(then.Exclusions, e) })
 	t.st.Bait = slices.DeleteFunc(t.st.Bait, func(d string) bool { return !slices.Contains(then.Decoys, d) })
 	t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return slices.Contains(then.Decoys, d) })
+	t.st.NoTraps = slices.DeleteFunc(t.st.NoTraps, func(d string) bool { return !slices.Contains(then.NoTraps, d) })
 	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return !hasPattern(then, x.ID) })
 	for i := range t.st.Proposals {
 		// What was in force before that version stays so.
@@ -431,7 +439,7 @@ func (t *Tuner) inForce(f Filed) bool {
 	case "add_bait":
 		return slices.Contains(t.st.Bait, f.Path)
 	case "retire_bait":
-		return slices.Contains(t.st.NoBait, f.Path)
+		return slices.Contains(t.st.NoBait, f.Path) || slices.Contains(t.st.NoTraps, f.Path)
 	case "merge":
 		return slices.Contains(t.st.Merged, f.Path+"/*")
 	case "temporary":
