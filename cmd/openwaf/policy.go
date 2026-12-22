@@ -20,6 +20,7 @@ import (
 	"openwaf/internal/config"
 	"openwaf/internal/control"
 	"openwaf/internal/features"
+	"openwaf/internal/learn"
 	"openwaf/internal/mapper"
 	"openwaf/internal/policy"
 	"openwaf/internal/proxy"
@@ -99,6 +100,9 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 		return err
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	if cfg.Watching() {
+		fmt.Fprintln(w, "Mode\tonly watching, nobody is refused")
+	}
 	fmt.Fprintf(w, "Policy\tversion %d\n", s.Version)
 	switch {
 	case s.Step.IsZero():
@@ -137,6 +141,7 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 	if err != nil {
 		return err
 	}
+	fmt.Fprintf(w, "%s\t%s in the last week\n", map[bool]string{false: "Refused", true: "Would refuse"}[cfg.Watching()], refusals(s.Refused))
 	if time.Now().Before(b.Release) {
 		fmt.Fprintf(w, "Release\tsettling in until %s\n", b.Release.Local().Format("2 Jan 15:04"))
 	}
@@ -176,6 +181,16 @@ func status(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer)
 		}
 	}
 	return nil
+}
+
+func refusals(r learn.Refusals) string {
+	switch {
+	case r.Requests == 0:
+		return "nothing"
+	case r.Regulars == 0:
+		return fmt.Sprintf("%d requests from %d visitors, no regulars", r.Requests, r.Visitors)
+	}
+	return fmt.Sprintf("%d requests from %d visitors, %d of them regulars", r.Requests, r.Visitors, r.Regulars)
 }
 
 // line says in one line what a proposal comes down to.

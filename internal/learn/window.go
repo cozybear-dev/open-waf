@@ -209,10 +209,18 @@ type Result struct {
 	Misses []Miss
 }
 
+// Refusals is how many requests were turned away, and whose.
+type Refusals struct {
+	Requests int `json:"requests"`
+	Visitors int `json:"visitors"`
+	Regulars int `json:"regulars"` // those of them who are established and did nothing worse
+}
+
 // Window is the evidence of the last 30 days.
 type Window struct {
-	Weekly   int // active clients in the last 7 days
-	Need     int // clients that make something normal
+	Refused  Refusals // in the last 7 days
+	Weekly   int      // active clients in the last 7 days
+	Need     int      // clients that make something normal
 	Collapse []string
 	Routes   map[string]*RouteEvidence
 	Hits     []Hit
@@ -252,7 +260,7 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 	all := slices.SortedFunc(slices.Values(s.periods()), time.Time.Compare)
 	all = slices.DeleteFunc(all, func(at time.Time) bool { return now.Sub(at) > keep || at.After(now) })
 
-	badAddr, active := map[uint64]bool{}, map[uint64]bool{}
+	badAddr, active, refused := map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
 	for i := len(all) - 1; i >= 0; i-- { // newest first
 		at := all[i]
 		if len(w.people) > maxPeople && now.Sub(at) > 7*24*time.Hour {
@@ -286,6 +294,10 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 			}
 			if c.Bad {
 				badAddr[id(c.Addr)] = true
+			}
+			if c.Refused > 0 && now.Sub(at) <= 7*24*time.Hour {
+				w.Refused.Requests += c.Refused
+				refused[k] = true
 			}
 			if c.OK > 0 && now.Sub(at) <= 7*24*time.Hour {
 				active[k] = true
@@ -324,6 +336,12 @@ func (s *Store) Window(now time.Time) (*Window, error) {
 		}
 	}
 	w.Need = min(50, max(5, (w.Weekly+49)/50))
+	w.Refused.Visitors = len(refused)
+	for k := range refused {
+		if p := w.people[k]; p.Est && !p.Bad && !p.Hostile() {
+			w.Refused.Regulars++
+		}
+	}
 
 	// Names under a path are data when many real users see many different ones.
 	// This has to be known before anything can be added up.

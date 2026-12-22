@@ -175,7 +175,7 @@ type bigChange struct {
 func (t *Tuner) decide(w *learn.Window, m *mapper.Result, brk breaker.File, now time.Time) (work, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.st.Step, t.st.Visitors, t.st.Need = now, w.Weekly, w.Need
+	t.st.Step, t.st.Visitors, t.st.Need, t.st.Refused = now, w.Weekly, w.Need, w.Refused
 	if t.st.Frozen {
 		return work{}, t.save()
 	}

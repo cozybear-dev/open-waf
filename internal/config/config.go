@@ -20,6 +20,7 @@ import (
 type Config struct {
 	Listen          string      `yaml:"listen"`
 	Upstream        string      `yaml:"upstream"`
+	Mode            string      `yaml:"mode"` // protect or watch
 	DataDir         string      `yaml:"data_dir"`
 	TLS             TLS         `yaml:"tls"`
 	TrustedProxies  []string    `yaml:"trusted_proxies"`
@@ -63,6 +64,7 @@ type Honeytokens struct {
 func Default() *Config {
 	return &Config{
 		Listen:          ":8080",
+		Mode:            "protect",
 		DataDir:         "/var/lib/openwaf",
 		OnError:         "open",
 		MaxInspectBytes: 1 << 20,
@@ -105,6 +107,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("trusted_proxies: %q is not an address or range", s)
 		}
 		c.proxies = append(c.proxies, p)
+	}
+	if c.Mode != "protect" && c.Mode != "watch" {
+		return fmt.Errorf("mode: %q must be protect or watch", c.Mode)
 	}
 	if c.OnError != "open" && c.OnError != "closed" {
 		return fmt.Errorf("on_error: %q must be open or closed", c.OnError)
@@ -158,7 +163,11 @@ func parsePrefix(s string) (netip.Prefix, error) {
 	return netip.PrefixFrom(a, a.BitLen()), nil
 }
 
-func (c *Config) UpstreamURL() *url.URL         { return c.upstream }
+func (c *Config) UpstreamURL() *url.URL { return c.upstream }
+
+// Watching reports whether openwaf only notes what it would refuse.
+func (c *Config) Watching() bool { return c.Mode == "watch" }
+
 func (c *Config) ProxyPrefixes() []netip.Prefix { return c.proxies }
 
 // Trusts reports whether a request comes from a source that shows what is

@@ -71,6 +71,7 @@ type client struct {
 	Trusted bool     `json:"t,omitempty"`
 	Bad     bool     `json:"b,omitempty"`
 	Alarm   bool     `json:"alarm,omitempty"` // set off an attack rule
+	Refused int      `json:"x,omitempty"`     // requests turned away
 	Decoys  []string `json:"d,omitempty"`
 
 	// The kinds of risky value it was refused for. Trying one after another is
@@ -146,6 +147,9 @@ func (d *digest) add(e *events.Event, shape string) {
 				c.Decoys = append(c.Decoys, r)
 			}
 		}
+	}
+	if e.Refused() {
+		c.Refused++
 	}
 	ok := accepted(e)
 	if ok && e.Points < 5 { // attacks that get through don't earn anyone a good name

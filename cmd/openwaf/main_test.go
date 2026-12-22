@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"openwaf/internal/learn"
 )
 
 func cli(args ...string) (int, string) {
@@ -176,5 +178,22 @@ func TestWholeProgram(t *testing.T) {
 	}
 	if open, _ := filepath.Glob(filepath.Join(data, "events", "*.open")); len(open) != 0 {
 		t.Error("event file left open")
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	for want, r := range map[string]learn.Refusals{
+		"nothing": {},
+		"12 requests from 3 visitors, no regulars":        {Requests: 12, Visitors: 3},
+		"12 requests from 3 visitors, 2 of them regulars": {Requests: 12, Visitors: 3, Regulars: 2},
+	} {
+		if got := refusals(r); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	f := filepath.Join(t.TempDir(), "w.yaml")
+	os.WriteFile(f, []byte("upstream: http://a\nmode: watch\ndata_dir: "+t.TempDir()+"\n"), 0o600)
+	if _, out := cli("status", "-c", f); !strings.Contains(out, "nobody is refused") || !strings.Contains(out, "Would refuse") {
+		t.Errorf("status doesn't say that it only watches: %s", out)
 	}
 }

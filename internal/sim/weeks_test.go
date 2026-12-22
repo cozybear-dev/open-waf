@@ -2,8 +2,10 @@ package sim
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,11 +30,16 @@ type town struct {
 	extra    func(v *Visitor, rng *rand.Rand) []int // on top of ordinary shopping
 }
 
-func newTown(t *testing.T, regulars int) *town {
+func newTown(t *testing.T, regulars int, tweak ...func(*config.Config)) *town {
 	if racing {
 		t.Skip("too slow with the race detector; see TestTunerWorksWhileTheShopIsBusy")
 	}
-	c := &town{World: world(t, noRules), t: t, codes: map[int]int{}}
+	c := &town{World: world(t, func(c *config.Config) {
+		noRules(c)
+		for _, f := range tweak {
+			f(c)
+		}
+	}), t: t, codes: map[int]int{}}
 	for i := range regulars {
 		c.regulars = append(c.regulars, c.Visitor(fmt.Sprintf("10.%d.%d.%d", i%7, i/2, i%2+1), true))
 	}
@@ -77,7 +84,9 @@ func (c *town) mode(key string) policy.Mode { return c.Tuner.Status().Rules[key]
 
 func (c *town) rules() string {
 	var b strings.Builder
-	for k, l := range c.Tuner.Status().Rules {
+	rules := c.Tuner.Status().Rules
+	for _, k := range slices.Sorted(maps.Keys(rules)) {
+		l := rules[k]
 		fmt.Fprintf(&b, "\n  %-45s %-6s %s  %s", k, l.Rule.Mode, l.Rule, l.Note)
 	}
 	return b.String()

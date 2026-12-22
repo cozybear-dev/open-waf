@@ -33,10 +33,21 @@ type Event struct {
 	Amb     []string  `json:"amb,omitempty"`
 	Rules   []int     `json:"rules,omitempty"` // backstop rules that matched
 	Checked bool      `json:"ck,omitempty"`    // refused, but the attack rules did look at it
+	Watched bool      `json:"w,omitempty"`     // passed on after all, since openwaf was only watching
 	Points  int       `json:"points,omitempty"`
 
 	Mis    []policy.Mismatch `json:"mis,omitempty"` // how it differed from the baseline
 	Policy int               `json:"policy"`
+}
+
+// Refused reports whether the visitor was turned away for what they did, or
+// would have been if openwaf weren't only watching.
+func (e *Event) Refused() bool {
+	switch e.Action {
+	case "block", "slow", "baseline", "strict":
+		return true
+	}
+	return false
 }
 
 type Field struct {

@@ -756,3 +756,30 @@ func TestTheNewestHitsAreKept(t *testing.T) {
 		t.Errorf("%d hits, the last of rule %v", len(w.Hits), w.Hits[len(w.Hits)-1].Rules)
 	}
 }
+
+func TestRefusalsAreCounted(t *testing.T) {
+	b := newBench(t)
+	refuse := func(p who, times int, action string) {
+		for range times {
+			e := b.send(p, "GET", "/")
+			e.Action, e.Status = action, 403
+			b.write(e)
+		}
+	}
+	refuse(person(1, 1), 9, "block") // longer than a week ago
+	b.pass(8 * 24 * time.Hour)
+	regular, baited := person(2, 1), person(3, 1)
+	regular.est, baited.est = true, true
+	b.browse(regular)
+	refuse(regular, 1, "baseline")
+	refuse(person(4, 1), 5, "slow")
+	refuse(person(4, 1), 2, "strict")
+	refuse(person(5, 1), 3, "error") // our trouble, not theirs
+	bait := b.send(baited, "GET", "/.env")
+	bait.Action, bait.Reasons = "decoy", []string{"decoy:/.env"}
+	b.write(bait)
+	refuse(baited, 4, "block")
+	if got, want := b.window().Refused, (Refusals{Requests: 12, Visitors: 3, Regulars: 1}); got != want {
+		t.Errorf("%+v, want %+v", got, want)
+	}
+}

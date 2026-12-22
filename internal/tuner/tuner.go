@@ -247,6 +247,7 @@ type Status struct {
 	Step     time.Time
 	Visitors int
 	Need     int
+	Refused  learn.Refusals // in the last week
 	Rules    map[string]Life
 	Held     []Held
 	Log      []Change
@@ -263,7 +264,7 @@ func (t *Tuner) Status() Status {
 }
 
 func (s *state) status(version int) Status {
-	out := Status{Version: version, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Rules: map[string]Life{}, Log: slices.Clone(s.Log),
+	out := Status{Version: version, Frozen: s.Frozen, Step: s.Step, Visitors: s.Visitors, Need: s.Need, Refused: s.Refused, Rules: map[string]Life{}, Log: slices.Clone(s.Log),
 		Proposals: slices.Clone(s.Proposals), Looked: s.Looked, Temporary: slices.Clone(s.Temporary)}
 	for k, l := range s.Rules {
 		out.Rules[k] = *l

@@ -86,3 +86,19 @@ func TestRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestMode(t *testing.T) {
+	c := Default()
+	c.Upstream = "http://app:3000"
+	if c.Validate() != nil || c.Watching() {
+		t.Error("protecting should be the default")
+	}
+	c.Mode = "watch"
+	if c.Validate() != nil || !c.Watching() {
+		t.Error("watch mode is not on")
+	}
+	c.Mode = "observe"
+	if err := c.Validate(); err == nil {
+		t.Error("an unknown mode was accepted")
+	}
+}

@@ -178,6 +178,7 @@ type call struct {
 	bait     string       // the bait path asked for; the app's answer decides if it counts
 	hasDecoy bool         // came with a cookie of the decoy's name
 	trusted  bool         // from a trusted source
+	watched  bool         // would have been refused, and only passes because we are watching
 	values   []policy.Value
 	others   []policy.Place
 }
@@ -216,9 +217,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if no != nil {
+		// The log says the same in watch mode, so that openwaf learns the same
+		// and shows exactly what protecting would do.
+		c.watched = p.cfg.Watching() && no.action != "timeout" // there is no whole request to pass on
+		c.ev.Watched = c.watched
 		p.record(c, no.action, no.status)
-		refuse(w, r, c, no)
-		return
+		if !c.watched {
+			refuse(w, r, c, no)
+			return
+		}
+		c.bait = ""
 	}
 	p.forward.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callKey{}, c)))
 	p.record(c, "pass", 0) // only if the app never answered
@@ -498,7 +506,7 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 
 func (p *Proxy) respond(res *http.Response) error {
 	c, _ := res.Request.Context().Value(callKey{}).(*call)
-	if c == nil {
+	if c == nil || c.watched {
 		return nil
 	}
 	action := "pass"

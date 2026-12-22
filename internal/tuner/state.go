@@ -94,6 +94,7 @@ type state struct {
 	Step     time.Time            `json:"step,omitzero"`
 	Visitors int                  `json:"visitors,omitempty"` // in the last week
 	Need     int                  `json:"need,omitempty"`
+	Refused  learn.Refusals       `json:"refused"` // in the last week
 
 	Proposals  []Filed              `json:"proposals,omitempty"`
 	Filed      int                  `json:"filed,omitempty"`      // for numbering
