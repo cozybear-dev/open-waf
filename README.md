@@ -37,7 +37,7 @@ Three more things are at work:
 
 - **Honeytokens, from the first minute.** openwaf puts out bait that no visitor has a reason to touch. Whoever takes it is blocked.
 - **A second opinion.** If something is unusual but might be fine, openwaf also asks a well-known set of attack rules (from OWASP). It only refuses if both agree. This works from about day 3, in comments too.
-- **Limits.** Trying one stolen password after another, or opening every order in your shop, looks normal request by request. So openwaf counts too: failed sign-ins from the first minute, and from about day 5 how many different things someone opens. Whoever goes far beyond what your visitors do is asked to wait, and blocked if they go on. Regular visitors get four times the room.
+- **Limits.** Trying one stolen password after another, or opening every order in your shop, looks normal request by request. So openwaf counts too: failed sign-ins from the first day, and from about day 5 how many different things someone opens. Whoever goes far beyond what your visitors do is asked to wait, and blocked if they go on. Regular visitors get four times the room.
 - **Repairs.** If a rule suddenly refuses several of your regular visitors for something harmless, openwaf eases that rule within minutes.
 
 ## Honeytokens
@@ -52,7 +52,9 @@ A honeytoken is something that exists only to be found by the wrong people. open
 | **A line in your `robots.txt`** | `Disallow: /backoffice-7c1e/` | Whoever reads it to find what you'd rather hide |
 | **A cookie** | `acl_role=user` | Whoever changes it, to `admin` for example |
 
-**What happens to them.** They are blocked for 10 minutes. The second time it's an hour, and that doubles up to a week. Changing the cookie or using a made-up password means an hour at once. For a password, that goes for whoever uses it *and* for whoever it was given to, even if that is another computer.
+**What happens to them.** They are blocked for 10 minutes. The second time it's an hour, and that doubles up to a week. Changing the cookie or using a made-up password means an hour at once. For a password, that goes for whoever uses it *and* for whoever it was given to that day, even if that is another computer.
+
+Someone who opens a bait file in a browser gets one free mistake, since anyone can be tricked into clicking a link. The second one blocks them. Programs get no free mistake.
 
 **Your visitors don't notice.** Nothing shows on the page, and regular visitors and search engines don't get the hidden comment and link. If your app does have a page at one of the addresses, that isn't bait. Following a link from someone else's website doesn't count. If a piece of bait does catch ordinary people, openwaf takes it away for a month.
 
@@ -62,6 +64,8 @@ A honeytoken is something that exists only to be found by the wrong people. open
 honeytokens:
   paths: ["/old-admin", "/payroll/export.csv"]
 ```
+
+If your app shows the same page for every address, as many apps that are built in the browser do, openwaf can't check that it doesn't have them. Then choose with extra care.
 
 **Switch off what you don't want**, in the same place:
 
@@ -74,7 +78,7 @@ honeytokens:
 
 **See who took what.** `ow client show` (you make that `ow` command in [step 3](#3-see-it-work)) lists who is blocked now and which bait they took. `ow status` counts them over the last month, and is updated every hour.
 
-If you have your site scanned for security, the report may say that your `/.env` is public. That is the made-up one.
+If you have your site scanned for security, the report may say that your `/.env` is public. That is the made-up one. Put the scanner's address in `trusted_sources` and it gets no bait.
 
 ## Set it up
 
@@ -126,7 +130,7 @@ Make a short command first, since you'll use it more often:
 alias ow='docker compose exec openwaf openwaf'
 ```
 
-Now open `/.env` on port 8080. You get a made-up password file. Then open any other page: you're blocked. Let yourself back in with:
+Now open `/.env` on port 8080. You get a made-up password file. Then open `/backup.sql`, and after that any other page: you're blocked. Let yourself back in with:
 
 ```sh
 ow client show            # shows your id

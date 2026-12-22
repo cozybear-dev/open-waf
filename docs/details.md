@@ -50,14 +50,14 @@ For every input of every page the tuner works out what real visitors send: whole
 
 The [README](../README.md#honeytokens) says what they are and how to set them. This is how they work.
 
-- **Bait paths.** Built in are `/.env`, `/.env.local`, `/.env.production`, `/.git/config`, `/.aws/credentials`, `/.ssh/id_rsa`, `/.vscode/sftp.json`, `/wp-login.php`, `/wp-config.php.bak`, `/phpmyadmin/index.php`, `/actuator/env`, `/backup.sql`, `/dump.sql`, `/config.php.bak` and `/server-status`. The analyst adds others that only attackers ask for, and `honeytokens.paths` adds yours. A path only counts when your app's own answer shows that the page isn't there, so real pages never do.
+- **Bait paths.** Built in are `/.env`, `/.env.local`, `/.env.production`, `/.git/config`, `/.aws/credentials`, `/.ssh/id_rsa`, `/.vscode/sftp.json`, `/wp-login.php`, `/wp-config.php.bak`, `/phpmyadmin/index.php`, `/actuator/env`, `/backup.sql`, `/dump.sql`, `/config.php.bak` and `/server-status`. The analyst adds others that only attackers ask for, and `honeytokens.paths` adds yours. A path only counts when your app's own answer shows that the page isn't there. An app that gives the same page for every address doesn't show that, so openwaf warns in the log if you add paths of your own there.
 - **Made-up files.** For `.env` files, `/.git/config`, `.json`, `.sql` and `.php.bak` files, the visitor gets a made-up file instead of your app's "not found". Other bait paths, and your own unless they end like that, just answer what your app answers. The password is worked out from the address that asked, so nothing has to be stored to recognise it.
-- **Where a made-up password counts.** In a password field of a form or in JSON, in `Authorization`, and in headers such as `X-Api-Key`. Not in a link, an ordinary text field or anything another website sent, so nobody can get someone else blocked with it. It is recognised for as long as the key in `data_dir` stays the same.
-- **Traps in pages.** They go into whole HTML pages that a browser opens, for visitors who aren't regulars yet. Each visitor gets their own address, which works for that visitor only, today and tomorrow. So passing one on does no harm. Pages that shared caches may keep, downloads and pieces of pages stay as they are, and in pages of frameworks such as Next.js and Nuxt only the comment is added. A page with traps is marked as private to that visitor.
-- **`robots.txt`** gets the line only if your app has that file. Search engines then stay away from the traps.
+- **Where a made-up password counts.** In a password field of a form or in JSON, in `Authorization`, and in headers such as `X-Api-Key`. Not in a link, an ordinary text field or anything another website sent, so nobody can get someone else blocked with it. It is recognised for as long as the key in `data_dir` stays the same. Whoever it was given to is only blocked with it on the same day, and once, since the address may be someone else's later.
+- **Traps in pages.** They go into whole HTML pages for visitors who aren't regulars yet, and for programs. Each visitor gets their own address, which works for that visitor only, today and tomorrow. So passing one on does no harm. The link is inside a `<template>`, which browsers don't show. Pages that shared caches may keep, pages marked `no-transform`, downloads and pieces of pages stay as they are, and in pages of frameworks such as Next.js and Nuxt only the comment is added. A page with traps is marked as private to that visitor and loses its `ETag`.
+- **`robots.txt`** gets the line only if your app has that file, in each group of rules. Search engines then stay away from the traps.
 - **The cookie** turns itself off if your app uses the same name.
-- **Not blocked:** search engines (checked by DNS), and visitors who were sent there by another website, by a link or an image. On sites without HTTPS browsers say less about where a request came from, so a determined site could still manage it there.
-- **Regular visitors** get one mistake with a bait path before a block.
+- **Not blocked:** search engines (checked by DNS), trusted sources, and visitors who were sent there by another website, by a link or an image. On sites without HTTPS browsers say less about where a request came from, so a determined site could still manage it there.
+- **One mistake with a bait path** is forgiven for regular visitors, and for everyone who opens it in a browser: someone may have posted a link to it. The traps in pages are made for one visitor, so those count at once.
 - **Bait that catches the wrong people** is taken away for a month by the analyst: when regular visitors keep walking into it or, for traps in pages, newcomers from three networks who do nothing else wrong. `openwaf status` shows it, and `openwaf policy undo <P...>` brings the bait back.
 - **In watch mode** nothing is added to pages or `robots.txt` and no files are made up. Bait paths and the cookie are only logged.
 
@@ -65,30 +65,31 @@ The [README](../README.md#honeytokens) says what they are and how to set them. T
 
 Someone who tries stolen passwords, or opens order after order, sends nothing odd. It only shows when you count. Whoever goes over a limit is told to wait (429, with a reference). `limits: false` switches this off.
 
-**Sign-ins.** openwaf recognises them by the one password in the request, or by Basic authentication. It tells from the answer whether it worked: an error status, a redirect back to the sign-in page, or a page that asks for a password again mean that it didn't. If it can't tell, it doesn't count. `login_failure` settles it.
+**Sign-ins.** openwaf recognises them by the password in the request, or by Basic authentication. It tells from the answer whether it worked: an error status, a redirect back to the sign-in page, or a page that asks for a password again mean that it didn't. If it can't tell, it doesn't count. `login_failure` settles it. A page only counts once someone has signed in there, because a page that asks for a password again may also be one for adding users.
 
 | What it notices | What follows |
 |---|---|
 | Someone fails for 5 different accounts within an hour, and more than three times as often as they get in | Suspicion: 10 points for each further failure, so a block after about 11 tries |
 | Someone tries 10 different passwords for one account within an hour | One try a minute for them, for that account |
-| Strangers fail 20 times for one account within an hour | One try a minute for all strangers together, for that account |
-| On one page, far more sign-ins by strangers fail than normal | Strangers take turns: those who haven't failed yet go first, the others share twice the normal rate |
+| Strangers fail 20 times for one account within an hour | Strangers take turns for that account: six a minute for those who haven't failed for it, and one for the rest |
+| On one page, far more sign-ins by strangers fail than normal | Strangers take turns: those who have hardly failed go first, the others share twice the normal rate |
 
 - **Regular visitors** aren't held up by what strangers do, and neither is someone who signed in from the same place that day.
-- **Normal** is what the busiest ten minutes of a day look like, over two weeks. Until three days have passed, it takes more than 20 failures in ten minutes, and twice as many as successes.
+- **Normal** is what the busiest ten minutes of a day look like, over two weeks. Until three days have passed, it takes more than 20 failures in ten minutes. There also have to be twice as many failures as successes.
 - **The same wrong password again** isn't guessing, so a program with an old password is left alone.
-- **If nobody can sign in any more**, regular visitors included, openwaf blames the app and holds nobody up.
-- **From a network of 1,000 addresses**, each gets about two tries a day before it has to queue.
+- **If nobody can sign in any more**, including regular visitors in three networks who always could, openwaf blames the app and holds nobody up.
+- **From a network of 1,000 addresses**, each gets about two tries a day before it has to queue, and each range of addresses (a /24, or a /48 with IPv6) about ten.
 
-**Opening everything.** For each address with a variable part, such as `/orders/1841` or `/product?id=7`, openwaf learns how many different ones visitors open in their busiest hour. The limit is five times what all but the heaviest few do, and at least 25. It needs three days of evidence from at least 5 networks, a day old, so it starts at about day 5.
+**Opening everything.** For each address with a variable part, such as `/orders/1841` or `/product?id=7`, openwaf learns how many different ones visitors open in their busiest hour. The limit is five times what all but the heaviest few do, and at least 25. It needs three days of evidence from at least 5 networks, a day old, so it starts at about day 5. Pages that too few people use for that share one limit, or attackers would take the road that nobody else does.
 
-- **Over the limit** only new ones are refused. What someone opened within the last half hour stays available. Going on raises suspicion, up to a block.
-- **Regular visitors** get four times as much, and going over that never gets them blocked. Whoever still needs more on two days gets twice what they used. The same goes for an address with several regular visitors behind it, such as an office.
-- **Without cookies** everyone at an address counts together. There is more room as more people there come back with their cookie, for mobile networks.
-- **Addresses that don't exist** or that someone isn't allowed to see (401, 403, 404) have a limit of their own, at least 20. That stops programs that guess addresses.
-- **A new version of your app** may open much more on every page. When a fifth of the regulars go over a limit within ten minutes, the limit is dropped and learned anew.
-- **Search engines** are left alone, once DNS has confirmed who they are. Pictures, styles and scripts don't count.
-- `openwaf policy list` shows the limits and who has more room.
+- **Over the limit** only new ones are refused. What someone opened within the last half hour stays available. Going on for about two minutes leads to a block. A page that asks for forty things at once counts as one offence, and so does reloading it.
+- **Regular visitors** get four times as much, and going over that never gets them blocked. Whoever still needs more on two days gets twice what they used. The same goes for a program with a token, and for an address with several regular visitors behind it.
+- **At one address** everyone new counts together, and so do all regulars, because cookies cost an attacker nothing. Each person who comes back with their cookie makes room for more, so schools, offices and mobile networks fit in.
+- **Addresses that don't exist** or that someone isn't allowed to see (401, 403, 404) have a limit of their own, at least 20. That stops programs that guess addresses. Missing pictures, styles and scripts don't count.
+- **A new version of your app** may open much more on every page. After `openwaf map --release` nobody is held up for two days. Without that, the limit is dropped and learned anew when a fifth of the regulars go over it within ten minutes.
+- **Another website** can make its visitors' browsers ask for anything. What it sends that way is counted apart, and doesn't get anyone blocked.
+- **Search engines** are left alone, once DNS has confirmed who they are.
+- `openwaf policy list` shows the limits and who has more room. A limit that you change in the policy file (`policy/current.json` in `data_dir`, then restart) stays as you set it.
 
 ## How it treats visitors
 
@@ -193,10 +194,11 @@ These vary by a millisecond or two between runs. Flat out, it handled about 12,0
 - A second opinion covers about 4 KB of unusual text per request. Of anything longer openwaf looks at random parts, so an attack hidden in a lot of odd text gets through now and then. Doing so raises suspicion.
 - At most 256 MB of request bodies are held for checking at once, 16 MB for any one address. Beyond that, forms with rules get a "try again" answer, and other bodies pass unchecked.
 - Someone who knows how openwaf works can fake the browser header that marks a request as coming from another site, and so open bait paths unnoticed.
-- The [limits](#limits-on-what-looks-normal) hold up attackers from many addresses, but don't stop them entirely. While an account is under attack from many places, its owner may have to wait on a device that openwaf doesn't know. And 25 or more things an hour can still be opened from each address.
+- The [limits](#limits-on-what-looks-normal) hold up attackers from many addresses, but don't stop them entirely. While an account is under attack from many places, its owner may have to wait on a device that openwaf doesn't know. And 25 or more things an hour can still be opened from each address, or about 1,200 by someone who keeps a hundred new cookies there, and more with cookies that are a day old.
 - Limits count what is opened with GET. Going through records with POST, as GraphQL does, isn't noticed.
 - An app that answers wrong passwords with a page that has no password field, or with status 200 in JSON, needs `login_failure`. With JSON even that only helps if the status or the redirect differs.
-- Attackers with well-behaved visitors in five or more networks, or more on a busy site, can raise a limit on what is opened. It at most doubles every three days.
+- Attackers with well-behaved visitors in several networks (three on a small site, up to fifty on a busy one) can raise a limit on what is opened. It at most doubles every three days.
+- Compressed request bodies are read if they are gzip or deflate. With another compression, openwaf only notes that it couldn't read them.
 - Sites with visitors from fewer than 5 networks get no limits on what is opened.
 - The model of field names knows English and little else. About other names it has no opinion, and then openwaf goes by the traffic alone. It has blind spots too: it takes `house_number` for a whole number.
 - Fields such as phone numbers and postal codes accept any short text without attack signs. An attack that needs no such signs gets through there, and it is up to your app to handle it.
