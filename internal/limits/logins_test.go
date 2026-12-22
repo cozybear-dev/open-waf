@@ -299,3 +299,34 @@ func TestMemoryIsBounded(t *testing.T) {
 		t.Errorf("%d visitors, %d accounts, %d pages", len(b.visitors), len(b.accounts), len(b.pages))
 	}
 }
+
+func TestSomeGiveUp(t *testing.T) {
+	b := newBench()
+	for n := range 200 {
+		who := fmt.Sprint("person", n)
+		if why, s := b.signIn("office", who, n%4 != 0, false); why != "" || s { // one in four never gets in
+			t.Fatalf("%d: %q %t", n, why, s)
+		}
+		b.wait(10 * time.Second)
+	}
+}
+
+// Bots that sign in to an account of their own as often as they guess.
+func TestBotnetWithAnAccount(t *testing.T) {
+	b, early, late := newBench(), 0, 0
+	for n := range 6000 { // each may fail twice before it has to queue
+		who := fmt.Sprint("bot", n%401)
+		b.signIn(who, "mine", true, false, "secret")
+		if why, _ := b.signIn(who, fmt.Sprint("victim", n), false, false); why == "" {
+			if n < 400 {
+				early++
+			} else if n >= 5600 {
+				late++
+			}
+		}
+		b.wait(time.Second)
+	}
+	if early > 280 || late > 60 {
+		t.Errorf("%d of the first 400 and %d of the last got through", early, late)
+	}
+}
