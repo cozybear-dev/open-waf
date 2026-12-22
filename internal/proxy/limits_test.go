@@ -874,3 +874,15 @@ func TestSigningUpAtSchool(t *testing.T) {
 		c.advance(15 * time.Second)
 	}
 }
+
+func TestOrdersAskedForByAnotherWebsite(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, shopWithOrders)
+	for n := range 200 {
+		do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "empty")
+		c.advance(3 * time.Second)
+	}
+	if s := stageOf(p, visitor); s != 0 {
+		t.Errorf("stage %d", s)
+	}
+}
