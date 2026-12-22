@@ -253,6 +253,11 @@ func (p *Person) follow(a *Answer) []*Answer {
 	return all
 }
 
+// SetCookie is for cookies that a page's script sets.
+func (p *Person) SetCookie(name, value string) {
+	p.jar.SetCookies(&url.URL{Scheme: "http", Host: p.Host, Path: "/"}, []*http.Cookie{{Name: name, Value: value, Path: "/"}})
+}
+
 // Cookie returns the value of one of the app's cookies.
 func (p *Person) Cookie(name string) string {
 	for _, c := range p.jar.Cookies(&url.URL{Scheme: "http", Host: p.Host, Path: "/"}) {

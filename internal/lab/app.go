@@ -26,6 +26,7 @@ import (
 // App is a real app and how people use it.
 type App struct {
 	Name, Upstream, Host string
+	Crowd                int // how many people it can take at once, if not many
 	// Setup fills the app, straight and not through openwaf. The people are the
 	// regulars, for those who need an account.
 	Setup func(admin *Person, rng *rand.Rand, people []Human) error
@@ -101,6 +102,9 @@ func (a *App) Run(o AppOptions) (out AppResult) {
 		return fail(err)
 	}
 	defer w.Close()
+	if a.Crowd > 0 {
+		o.Workers = a.Crowd
+	}
 	// As the README says: have a look at the app first.
 	if m, err := mapper.Map(context.Background(), mapper.Options{Upstream: w.Config.UpstreamURL(), Host: a.Host}); err != nil {
 		return fail(err)

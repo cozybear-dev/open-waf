@@ -124,3 +124,21 @@ func TestWholeNumbersAreDecimalNumbersToo(t *testing.T) {
 		t.Errorf("19.95 where only whole numbers go: %+v", v)
 	}
 }
+
+// Where only single words were sent so far, a few plain words do no harm. They
+// pass, and are worth a second opinion.
+func TestAFewWordsWhereSingleOnesGo(t *testing.T) {
+	ex := features.New([]byte("k"))
+	words := Rule{Mode: Block, Types: []features.Type{features.Word, features.Token}, MaxLen: 64}
+	for v, want := range map[string]Verdict{
+		"women": {}, "women,AuthUsers": {Kind: "type", Soft: true}, "New Zealand": {Kind: "type", Soft: true}, "x UNION SELECT password FROM users": {Kind: "type", Soft: true},
+		"women'; drop": {Kind: "type", Risky: true}, "a=b": {Kind: "type", Risky: true},
+	} {
+		if got := words.Check(ex.Extract("filter", v)); got != want {
+			t.Errorf("%q: %+v, want %+v", v, got, want)
+		}
+		if got := words.Doubts(ex.Extract("filter", v)); got != (want.Kind != "") {
+			t.Errorf("%q: asks for a second opinion: %t", v, got)
+		}
+	}
+}

@@ -8,7 +8,6 @@ x-limits: &limits
   restart: "no"
   mem_limit: 768m
   cpus: 2
-  cpu_shares: 64 # anything else on this machine goes first
 
 services:
   db:

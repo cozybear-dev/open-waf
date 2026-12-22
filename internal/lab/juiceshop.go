@@ -9,7 +9,7 @@ import (
 
 // JuiceShop is a web shop whose pages are built in the browser, so nearly
 // everything goes over a JSON API. It is vulnerable on purpose.
-var JuiceShop = &App{Name: "juice-shop", Upstream: "http://juice-shop:3000", Host: "shop.example",
+var JuiceShop = &App{Name: "juice-shop", Upstream: "http://juice-shop:3000", Host: "shop.example", Crowd: 2, // its database makes others wait ever longer
 	Setup: func(*Person, *rand.Rand, []Human) error { return nil }, Visit: visitJuiceShop}
 
 func visitJuiceShop(p *Person, n int, rng *rand.Rand) {
@@ -65,6 +65,7 @@ func visitJuiceShop(p *Person, n int, rng *rand.Rand) {
 		}
 		a := send("POST", "/rest/user/login", map[string]any{"email": p.Memo["user"], "password": p.Who.Password})
 		p.Memo["token"], _ = a.Get("authentication", "token").(string)
+		p.SetCookie("token", p.Memo["token"])
 		p.Memo["basket"] = number(a.Get("authentication", "bid"))
 		if p.Memo["token"] == "" {
 			return
