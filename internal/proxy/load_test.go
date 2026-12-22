@@ -10,6 +10,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"openwaf/internal/features"
+	"openwaf/internal/policy"
 )
 
 // TestLoad measures the delay openwaf adds, over real connections, to an app
@@ -29,6 +32,7 @@ func TestLoad(t *testing.T) {
 	direct := httptest.NewServer(http.HandlerFunc(app))
 	defer direct.Close()
 	p, _ := setup(t, app)
+	suggest(t, p, policy.Score, features.Apostrophe)
 	front := httptest.NewServer(p)
 	defer front.Close()
 
@@ -36,6 +40,7 @@ func TestLoad(t *testing.T) {
 	for _, c := range []struct{ name, method, path, body string }{
 		{"page view", "GET", "/product/1841?page=2&sort=price", ""},
 		{"1 KB comment", "POST", "/comments", comment},
+		{"1 KB, unusual", "POST", "/comments", strings.ReplaceAll(comment, "ordinary", "%7Bodd%7D")}, // gets a second opinion
 	} {
 		for _, s := range []struct{ who, url string }{{"direct", direct.URL}, {"openwaf", front.URL}} {
 			next := func() *http.Request {
@@ -47,7 +52,7 @@ func TestLoad(t *testing.T) {
 			took := load(t, 4, 2*time.Second, 20*time.Millisecond, next)
 			most := len(load(t, 16, time.Second, 0, next))
 			ms := func(q float64) float64 { return took[int(q*float64(len(took)))].Seconds() * 1000 }
-			t.Logf("%-13s %-8s median %.2f ms, 99th percentile %.2f ms, at most %d requests/s", c.name, s.who, ms(.5), ms(.99), most)
+			t.Logf("%-14s %-8s median %.2f ms, 99th percentile %.2f ms, at most %d requests/s", c.name, s.who, ms(.5), ms(.99), most)
 		}
 	}
 }

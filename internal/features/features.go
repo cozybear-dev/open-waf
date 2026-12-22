@@ -321,6 +321,7 @@ func webAddress(s string) bool {
 // call such as alert("x").
 var (
 	reCommand = regexp.MustCompile(` /[A-Za-z]| -[A-Za-z]| --[A-Za-z]`)
+	reCode    = regexp.MustCompile(`^([0-9]*[A-Za-z_]|--?[A-Za-z0-9_])[\w-]*$`) // random codes have -- in them now and then
 	reToken   = regexp.MustCompile(`\S*[&%]\S*`)
 	reEntity  = regexp.MustCompile(`^&(amp|nbsp|euro|copy|reg|deg|[A-Za-z]{1,2}(acute|grave|circ|uml|cedil|tilde|ring|slash|lig));`)
 	reCall    = regexp.MustCompile(`[A-Za-z0-9_]\(`)
@@ -494,7 +495,7 @@ func classify(s string) (c Classes) {
 			}
 		}
 	}
-	if strings.Contains(s, "../") || strings.Contains(s, "/*") || (strings.Contains(s, "--") && !(brief && dashed(s))) {
+	if strings.Contains(s, "../") || strings.Contains(s, "/*") || (strings.Contains(s, "--") && !(brief && (dashed(s) || reCode.MatchString(s)))) {
 		c |= Sequence
 	} else if strings.Contains(s, "--") {
 		c |= Everyday

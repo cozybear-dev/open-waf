@@ -75,8 +75,10 @@ dvwa dvwa.example 80
 APPS
   sleep 5 # for openwaf to see which bait the app doesn't have
   rm -f "$out/$tool-$via.json" "$out/$tool-$via.log"
-  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 2 --memory 1500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json"
+  local failed=0
+  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 2 --memory 1500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json" "${OPENWAF_LAB_TARGET:-}" || failed=1
   if (( ${#wafs[@]} )); then docker rm -f "${wafs[@]}" >/dev/null; fi
+  return $failed
 }
 
 # In a function, so that bash has read all of it before it starts.
@@ -102,12 +104,13 @@ case "${1:-}" in
     fetch_tools; docker build -q -t openwaf-lab-waf "$root" >/dev/null
     for tool in ${2:-sqlmap nuclei zap}; do attack "$tool" straight; attack "$tool" openwaf; done ;;
   all)
+    mkdir -p "$cache/results/latest"; git -C "$root" log -1 --format=%h > "$cache/results/latest/version"
     fetch; "$0" texts; "$0" seeds; "$0" traffic -sites 100 -out /lab/results/latest/traffic
     "$0" up; "$0" apps -out /lab/results/latest/apps; "$0" tools
     "$0" report > "$root/docs/test-results.md"; "$0" down ;;
   report)
     echo "# Test results"; echo
-    echo "Written by \`scripts/lab report\` with version $(git -C "$root" log -1 --format=%h -- internal cmd). [lab/README.md](../lab/README.md) says how it is measured, how to repeat it, and what it doesn't show."; echo
+    echo "Written by \`scripts/lab report\` with version $(cat "$cache/results/${2:-latest}/version" 2>/dev/null || echo unknown). [lab/README.md](../lab/README.md) says how it is measured, how to repeat it, and what it doesn't show."; echo
     lab report "/lab/results/${2:-latest}" ;;
   *) sed -n '2,3p' "$0"; echo "Usage: scripts/lab all | fetch | texts | traffic [flags] | seeds [n] | up | apps [flags] | tools [tool] | report [folder] | look <app> | down"; exit 2 ;;
 esac

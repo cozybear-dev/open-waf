@@ -78,9 +78,10 @@ func certain(field string, r policy.Rule) bool {
 var amounts = regexp.MustCompile(`(?i)(qty|quant|count|amount|amt|price|total|cost|sum|num|items?$|pieces|persons|people|guests|adults|children|nights|days|limit|size|page|offset|age$|stock|points|credit|balance|discount|tip$|fee|weight|units?$|aantal|menge|anzahl|cantidad|prijs|preis|precio|prix)`)
 
 // roomy accepts any short text without the signs that attacks are made of. An
-// apostrophe or & only raises an eyebrow: "c/o O'Brien", "Smith & Sons".
+// apostrophe, & or = only raises an eyebrow: "c/o O'Brien", "Smith & Sons",
+// "id=7". Attacks that get by with those are left to the second opinion.
 func roomy(r policy.Rule) policy.Rule {
-	return policy.Rule{Allow: learn.Harmless &^ policy.Groups(features.Equals), Soft: policy.Groups(features.Apostrophe | features.Pipe), MaxLen: max(64, r.MaxLen), Seen: r.Seen}
+	return policy.Rule{Allow: learn.Harmless &^ policy.Groups(features.Equals), Soft: policy.Groups(features.Apostrophe | features.Pipe | features.Equals), MaxLen: max(64, r.MaxLen), Seen: r.Seen}
 }
 
 // limits are the longest values worth accepting.

@@ -3,7 +3,7 @@
 Runs inside the lab's network, which has no way out. The targets are fixed: the
 lab's own containers.
 
-usage: attack.py sqlmap|nuclei|zap <straight|openwaf> <out.json>
+usage: attack.py sqlmap|nuclei|zap <straight|openwaf> <out.json> [just this target]
 """
 import csv, glob, json, os, re, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from http.cookiejar import CookieJar
@@ -22,15 +22,16 @@ def run(cmd, limit):
     return text, round(time.time() - began)
 
 
-def dvwa_cookie():
-    """Signs in as an ordinary user of DVWA would."""
+def dvwa_cookie(address):
+    """Signs in as an ordinary user of DVWA would, and keeps only the app's own
+    cookies, as someone would who doesn't want to be followed."""
     jar = CookieJar()
     web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-    web.addheaders = [("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0")]
+    web.addheaders = [("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0"), ("X-Forwarded-For", address)]
     page = web.open(DVWA + "/login.php").read().decode()
     token = re.search(r"name='user_token' value='(\w+)'", page).group(1)
     web.open(DVWA + "/login.php", urllib.parse.urlencode({"username": "admin", "password": "password", "Login": "Login", "user_token": token}).encode()).read()
-    return "; ".join(f"{c.name}={c.value}" for c in jar)
+    return "; ".join(f"{c.name}={c.value}" for c in jar if c.name in ("PHPSESSID", "security"))
 
 
 def sqlmap(out):
@@ -44,9 +45,11 @@ def sqlmap(out):
         "disguised, new address each time": ["--random-agent", "--tamper", "xforwardedfor,randomcase,space2comment"],
     }
     for name, (args, login) in targets.items():
+        if only not in name:
+            continue
         for way, extra in ways.items():
             home = tempfile.mkdtemp()
-            cookie = ["--cookie", dvwa_cookie()] if login else []
+            cookie = ["--cookie", dvwa_cookie(f"203.0.113.{len(way)}")] if login else []
             text, secs = run(["sqlmap", *args, *cookie, *extra, "--batch", "--level", "3", "--risk", "2", "--threads", "4", "--timeout", "10", "--retries", "1", "--dump", "--output-dir", home, "--disable-coloring", "-v", "1"], 420)
             rows = 0
             for f in glob.glob(home + "/*/dump/**/*.csv", recursive=True):
@@ -56,6 +59,8 @@ def sqlmap(out):
 
 def nuclei(out):
     for app, url in SITES.items():
+        if only not in app:
+            continue
         found = tempfile.mktemp()
         text, secs = run(["nuclei", "-u", url, "-t", "/templates", "-duc", "-ni", "-nh", "-or", "-rl", "150", "-c", "25", "-timeout", "5", "-retries", "0", "-mhe", "0", "-severity", "low,medium,high,critical", "-jsonl", "-o", found, "-silent", "-nc"], 900)
         hits = [json.loads(l) for l in open(found, encoding="utf8")] if os.path.exists(found) else []
@@ -65,6 +70,8 @@ def nuclei(out):
 
 def zap(out):
     for app in ("juice-shop", "dvwa", "wordpress"):
+        if only not in app:
+            continue
         url = SITES[app]
         home = tempfile.mkdtemp()
         plan = home + "/plan.yaml"
@@ -87,7 +94,7 @@ def zap(out):
         yield {"target": app, "findings": len(risks), "serious": sum(k.startswith("high") for k in risks), "ids": sorted(risks), "seconds": secs, "timeout": text.endswith("TIMEOUT"), "report": os.path.exists(home + "/report.json")}, text
 
 
-tool, via, path = sys.argv[1:]
+tool, via, path, only = (sys.argv[1:] + [""])[:4]
 results = []
 for r, text in {"sqlmap": sqlmap, "nuclei": nuclei, "zap": zap}[tool](path):
     r = {"tool": tool, "via": via, **r}

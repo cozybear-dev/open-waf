@@ -45,7 +45,7 @@ func TestRuleCheck(t *testing.T) {
 		{name, "<b>", Verdict{"characters", risky, false}},
 		{name, "O'Brien <b>", Verdict{"characters", risky, false}},
 		{name, "J. Smith", Verdict{"characters", false, false}},
-		{name, "a--", Verdict{"characters", risky, false}},
+		{name, "a/*", Verdict{"characters", risky, false}},
 		{name, strings.Repeat("a", 33), Verdict{"length", false, false}},
 		{text, "It's <3 -- 100% & more; {ok}\nline two", Verdict{}},
 		{text, "a\x00b", Verdict{"characters", risky, false}},

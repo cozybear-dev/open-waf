@@ -341,8 +341,13 @@ func TestFieldsThatCanHoldMoreThanSeen(t *testing.T) {
 			t.Errorf("a newcomer was refused for %q: %s", v, s.rule(phone))
 		}
 	}
+	// What the rule itself lets by has to get a second opinion.
+	stopped := func(v string) bool {
+		return s.send(5002, "POST", "/address", "form:phone", v) == 403 ||
+			len(s.pol.Current().Doubts("POST", "/address", []policy.Value{{Loc: "form", Name: "phone", F: ex.Extract("phone", v)}})) > 0
+	}
 	for _, v := range []string{"1' or '1'='1", "1 or 1=1", "<script>", "1;drop table x", "1 -- x"} {
-		if s.send(5002, "POST", "/address", "form:phone", v) != 403 || s.send(5002, "POST", "/address", "form:quantity", v) != 403 {
+		if !stopped(v) || s.send(5002, "POST", "/address", "form:quantity", v) != 403 {
 			t.Errorf("%q gets in", v)
 		}
 	}
@@ -352,7 +357,7 @@ func TestFieldsThatCanHoldMoreThanSeen(t *testing.T) {
 		}
 		s.step(6 * time.Hour)
 	}
-	if s.send(5002, "POST", "/address", "form:phone", "1 or 1=1") != 403 {
+	if !stopped("1 or 1=1") || s.send(5002, "POST", "/address", "form:phone", "<script>") != 403 {
 		t.Errorf("phone: %s", s.rule(phone))
 	}
 	if s.send(5003, "POST", "/address", "form:quantity", "many") != 403 {

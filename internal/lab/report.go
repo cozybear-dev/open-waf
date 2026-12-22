@@ -56,6 +56,8 @@ func share(n, of int) string {
 	switch {
 	case n == 0:
 		return fmt.Sprintf("0 of %s", thousands(of))
+	case n < of && p >= 99.5:
+		return fmt.Sprintf("%s of %s (%.2f%%)", thousands(n), thousands(of), p)
 	case p < 1:
 		return fmt.Sprintf("%s of %s (%.2g%%)", thousands(n), thousands(of), p)
 	}
