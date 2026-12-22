@@ -201,60 +201,42 @@ func (c Collapser) segments(shape string) []string {
 	return segs
 }
 
-// fit is how well an address suits a page.
-type fit int
-
-const (
-	fits     fit = iota
-	doubtful     // a second opinion will tell
-	misfits
-)
-
 // find walks to the route a request belongs to. A segment that can't be a name
 // or ID, where one belongs, still leads to that route, as a misfit.
-func (n *node) find(segs []string, at int, value func(int) features.Features) (hit *node, how fit) {
+func (n *node) find(segs []string, at int, value func(int) features.Features) (hit *node, misfit bool) {
 	if at == len(segs) {
 		if len(n.routes) == 0 {
-			return nil, fits
+			return nil, false
 		}
-		return n, fits
+		return n, false
 	}
 	if k := n.kids[segs[at]]; k != nil {
-		if hit, how = k.find(segs, at+1, value); hit != nil {
-			return hit, how
+		if hit, misfit = k.find(segs, at+1, value); hit != nil {
+			return hit, misfit
 		}
 	}
 	if segs[at] != "{text}" {
-		return nil, fits
+		return nil, false
 	}
 	f := value(at)
-	hard := f.Risky && f.Classes&features.Risky&^(features.Apostrophe|features.Everyday) != 0 // a page may be called O'Brien
-	texts := n.kids["{text}"] != nil                                                          // text is normal here, so this may be a new page
+	bad := f.Risky && f.Classes&features.Risky&^(features.Apostrophe|features.Everyday) != 0 // a page may be called O'Brien
 	for _, slot := range []string{anySegment, "{int}", "{uuid}", "{token}"} {
-		here := fits
-		switch {
-		case hard:
-			here = misfits
-		case slot == anySegment:
-			if oddName(f) {
-				here = doubtful
-			}
-		case !f.Risky && !misplaced(f):
+		if slot != anySegment && !bad {
 			// Where only numbers or IDs go, a word may be a new page, but anything
-			// else has no place in an address.
-			return nil, fits
-		case texts:
-			here = doubtful
-		default:
-			here = misfits
+			// else has no place in an address. If text is normal there as well, it
+			// may still be a new page, and a second opinion will tell.
+			if !f.Risky && !misplaced(f) {
+				break
+			}
+			bad = n.kids["{text}"] == nil
 		}
 		if k := n.kids[slot]; k != nil {
-			if hit, how = k.find(segs, at+1, value); hit != nil {
-				return hit, max(how, here)
+			if hit, misfit = k.find(segs, at+1, value); hit != nil {
+				return hit, misfit || bad
 			}
 		}
 	}
-	return nil, fits
+	return nil, false
 }
 
 // oddName reports whether a name in an address has signs that attacks need too.
@@ -275,9 +257,9 @@ var unreadable = []string{"oversize", "encoded_body", "bad_json", "bad_form", "b
 // found is the page a request belongs to.
 type found struct {
 	*node
-	how   fit
-	vars  []Value // the variable parts of the reading of the address that fits
-	place int     // which reading that is: 0 as it was sent, or n for others[n-1]
+	misfit bool    // a part of the address has no place there
+	vars   []Value // the variable parts of the reading of the address that fits
+	place  int     // which reading that is: 0 as it was sent, or n for others[n-1]
 }
 
 // lookup finds the page a request belongs to, trying the address as it is and
@@ -297,16 +279,16 @@ func (p *Policy) lookup(shape string, fields []Value, others []Place) (out found
 			return f
 		}
 	}
-	if n, how := p.root.find(p.collapse.segments(shape), 0, in(fields)); n != nil {
-		return found{n, how, fields, 0}
+	if n, misfit := p.root.find(p.collapse.segments(shape), 0, in(fields)); n != nil {
+		return found{n, misfit, fields, 0}
 	}
 	for i, o := range others {
 		segs := p.looseCollapse.segments(o.Shape)
 		if o.Shape == "/" {
 			segs = nil
 		}
-		if n, how := p.loose.find(segs, 0, in(o.Vars)); n != nil {
-			return found{n, how, o.Vars, i + 1}
+		if n, misfit := p.loose.find(segs, 0, in(o.Vars)); n != nil {
+			return found{n, misfit, o.Vars, i + 1}
 		}
 	}
 	return out
@@ -371,7 +353,7 @@ func (p *Policy) Check(method, shape string, fields []Value, flags []string, oth
 			}
 		}
 	}
-	if n.how == misfits {
+	if n.misfit {
 		owner := c
 		if owner == nil {
 			owner = n.first()

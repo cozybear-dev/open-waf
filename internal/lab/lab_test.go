@@ -2,6 +2,7 @@ package lab
 
 import (
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,5 +106,22 @@ func TestReport(t *testing.T) {
 	put("apps/b.json", "{")
 	if _, err := Report(dir); err == nil {
 		t.Error("a damaged result went unnoticed")
+	}
+}
+
+func TestTheAppsOwnRefusalsDoNotCount(t *testing.T) {
+	h := func(v string) http.Header { return http.Header{"Cache-Control": {v}} }
+	ours := &Answer{Status: 403, Header: h("no-store"), Body: []byte("Request blocked.\nReference: OW-ABVSUNWJZO7ADO4S")}
+	if !ours.Refused() || ours.Ref() != "OW-ABVSUNWJZO7ADO4S" {
+		t.Error("openwaf's refusal isn't recognised")
+	}
+	for name, a := range map[string]*Answer{
+		"the app says no":            {Status: 403, Header: h("no-store"), Body: []byte("Forbidden")},
+		"a page quoting a reference": {Status: 200, Header: h("no-store"), Body: ours.Body},
+		"the same in a 403":          {Status: 403, Header: h("private"), Body: ours.Body},
+	} {
+		if a.Refused() {
+			t.Errorf("%s counts as openwaf's", name)
+		}
 	}
 }

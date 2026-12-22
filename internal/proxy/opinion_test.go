@@ -282,13 +282,13 @@ func TestOneAddressCannotKeepOthersWaiting(t *testing.T) {
 
 func TestNothingIsHiddenByPadding(t *testing.T) {
 	t.Parallel()
-	pad := strings.Repeat(" ", 1500)
+	pad := strings.Repeat(" ", 20_000)
 	for name, c := range map[string]struct {
 		page, text string
 		seen       features.Classes
 	}{
 		"spaces before":           {page: "1" + pad + "union select password from users"},
-		"a tag stretched out":     {text: "<a" + strings.Repeat(" x ", 60) + "href=javascript:alert(1)" + strings.Repeat(" y ", 60) + ">", seen: features.Colon | features.Equals | features.Paren | features.Call},
+		"a tag stretched out":     {text: strings.Repeat("plain words here ", 80) + "<a" + strings.Repeat(" x ", 60) + "href=javascript:alert(1)" + strings.Repeat(" y ", 60) + ">", seen: features.Colon | features.Equals | features.Paren | features.Call},
 		"tabs and newlines":       {text: strings.Repeat("\n\t ", 600) + "<script>alert(1)</script>" + strings.Repeat("\n\t ", 600)},
 		"another way of spelling": {page: "' or 1=1 or 'a'='a"},
 	} {

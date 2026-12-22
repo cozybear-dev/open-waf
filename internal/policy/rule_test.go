@@ -159,6 +159,9 @@ func TestMarkupAndCallsAloneAreNoReason(t *testing.T) {
 			t.Errorf("%q: %+v", v, got)
 		}
 	}
+	if got := old.Check(ex.Extract("x", "Smith & Sons")); !got.Soft {
+		t.Errorf("everyday writing: %+v", got)
+	}
 }
 
 func TestWhatIsUnusual(t *testing.T) {
