@@ -100,8 +100,12 @@ func suspicious(f features.Features) bool {
 }
 
 // Accepts reports whether a rule for certain kinds of value takes a kind. Where
-// single words go, numbers, dates and codes will do as well.
+// single words go, numbers, dates and codes will do as well, and a whole number
+// is a decimal one too.
 func (r *Rule) Accepts(t features.Type) bool {
+	if t == features.Int && slices.Contains(r.Types, features.Decimal) {
+		return true // prices are 19.95 until someone enters 20
+	}
 	switch t {
 	case features.Bool, features.Int, features.Decimal, features.Date, features.UUID, features.Token:
 		if slices.Contains(r.Types, features.Word) {
@@ -121,7 +125,7 @@ func (r *Rule) Check(f features.Features) Verdict {
 	}
 	if len(r.Types) > 0 {
 		switch {
-		case !r.Accepts(f.Type):
+		case !r.Accepts(f.Type) && !(f.Type == features.Int && f.Len >= 16 && slices.Contains(r.Types, features.Token)): // a code can have digits only
 			// Where only single words go, a few words are unusual, but no more.
 			wordy := slices.Contains(r.Types, features.Word) && !slices.ContainsFunc(r.Types, numeric)
 			return Verdict{Kind: "type", Risky: f.Classes&Code != 0 || (!wordy && suspicious(f))}

@@ -104,3 +104,23 @@ func TestDoubts(t *testing.T) {
 		}
 	}
 }
+
+// Prices are 19.95 until someone enters 20.
+func TestWholeNumbersAreDecimalNumbersToo(t *testing.T) {
+	ex := features.New([]byte("k"))
+	price := Rule{Mode: Block, Types: []features.Type{features.Decimal}, MaxLen: 8}
+	if v := price.Check(ex.Extract("price", "20")); v.Kind != "" {
+		t.Errorf("20: %+v", v)
+	}
+	code := Rule{Mode: Block, Types: []features.Type{features.Token}, MaxLen: 40}
+	if v := code.Check(ex.Extract("code", "4929871236541287")); v.Kind != "" {
+		t.Errorf("a code that happens to be all digits: %+v", v)
+	}
+	if v := code.Check(ex.Extract("code", "49298")); v.Kind == "" {
+		t.Error("a short number is no code")
+	}
+	amount := Rule{Mode: Block, Types: []features.Type{features.Int}, MaxLen: 8}
+	if v := amount.Check(ex.Extract("n", "19.95")); v.Kind != "type" || v.Risky {
+		t.Errorf("19.95 where only whole numbers go: %+v", v)
+	}
+}

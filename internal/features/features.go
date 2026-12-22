@@ -247,6 +247,33 @@ func quoted(s string) bool {
 	return !open
 }
 
+// webAddress reports whether a value is a web address in which every & separates
+// two parameters and every escape stands for something addresses consist of, as
+// when one is passed on in another.
+func webAddress(s string) bool {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "http") || !reURL.MatchString(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '&':
+			if i+1 < len(s) && s[i+1] == '&' {
+				return false
+			}
+		case '%':
+			if _, n := hidden(s[i:]); n > 0 {
+				i += n - 1
+				continue
+			}
+			if i+2 >= len(s) || !strings.Contains(" 3A 2F 3F 3D 26 23 2B 40 ", " "+strings.ToUpper(s[i+1:i+3])+" ") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Signs of code rather than writing: a path or an option after a command, and a
 // call such as alert("x").
 var (
@@ -350,6 +377,9 @@ func classify(s string) (c Classes) {
 	}
 	if strings.Contains(s, "../") || strings.Contains(s, "--") || strings.Contains(s, "/*") {
 		c |= Sequence
+	}
+	if c&(Pipe|Percent) != 0 && webAddress(s) {
+		c = c&^(Pipe|Percent) | Everyday
 	}
 	if c&Quote != 0 && !strings.ContainsAny(s, "`＂｀") && quoted(s) && !reCall.MatchString(s) {
 		c = c&^Quote | Everyday

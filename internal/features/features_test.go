@@ -146,3 +146,23 @@ func TestMarkupAndCalls(t *testing.T) {
 		t.Error("they are hints, not reasons to refuse anything")
 	}
 }
+
+// Web addresses have & and escapes in them by nature.
+func TestSignsInWebAddresses(t *testing.T) {
+	const signs = Risky &^ Everyday
+	for _, v := range []string{
+		"https://shop.example/a?x=1&y=2", "https://shop.example/login?next=https%3A%2F%2Fshop.example%2Fcart%3Fid%3D7%26a%3Db", "http://a.example/?q=a%20b%2Cc&d=%C3%A9",
+	} {
+		if ty, c, _ := Classify(v); ty != URL || c&signs != 0 || c&Everyday == 0 {
+			t.Errorf("%q: %s %b", v, ty, c)
+		}
+	}
+	for _, v := range []string{
+		"https://a.example/?x=%27&y=1", "https://a.example/?x=%3Cscript%3E", "https://a.example/%2e%2e%2fetc", "https://a.example/?x=1;y=2", "https://a.example/?x=$(id)",
+		"https://a.example/?x=1&&id", "x=1&y=2", "https://a.example/?a=1&b=2 & id", "https://a.example/?a=%0d%0a", "https://a.example/?a=%2527",
+	} {
+		if _, c, _ := Classify(v); c&signs == 0 {
+			t.Errorf("%q passes: %b", v, c)
+		}
+	}
+}
