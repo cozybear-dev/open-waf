@@ -79,8 +79,9 @@ func (t *Tally) join(o Tally) {
 // strictness is the order in which kinds of rules are shown.
 var strictness = []string{"numbers, IDs, single words", "short text", "free text", "not blocking yet", "no rule"}
 
-// kinds names the attack collection's kinds for people.
-var kinds = map[string]string{"cmdexe": "Commands", "log4shell": "Log4Shell", "shellshock": "Shellshock", "sqli": "SQL injection", "traversal": "Paths to other files", "xss": "Scripts in pages (XSS)", "xxe": "XML tricks (XXE)"}
+// kinds names the attack collection's kinds, and the apps, for people.
+var kinds = map[string]string{"cmdexe": "Commands", "log4shell": "Log4Shell", "shellshock": "Shellshock", "sqli": "SQL injection", "traversal": "Paths to other files", "xss": "Scripts in pages (XSS)", "xxe": "XML tricks (XXE)",
+	"wordpress": "WordPress", "mediawiki": "MediaWiki", "gitea": "Gitea", "juice-shop": "Juice Shop", "dvwa": "DVWA"}
 
 func called(kind string) string {
 	if n := kinds[kind]; n != "" {
@@ -133,7 +134,7 @@ func Report(dir string) ([]byte, error) {
 			}
 		}
 		p("## Recorded traffic of %d real websites\n", len(sites)-failed)
-		p("Visitors repeat 70%% of what browsers sent to each website for nine days. Then they send the other 30%%, which openwaf has never seen. The last column is what the OWASP rules would do on their own at their usual settings, which is how most firewalls work.\n")
+		p("Visitors repeat 70%% of what browsers sent to each website for nine days. Then they send the other 30%%, which openwaf has never seen. The last column is what the OWASP rules would do on their own at their usual settings, which many firewalls rely on.\n")
 		p("| Ordinary requests | Refused by openwaf | Would be refused by the OWASP rules |\n|---|---|---|")
 		p("| While learning | %s | |", share(learning.Refused, learning.Sent))
 		p("| Afterwards, like those seen before | %s | |", share(known.Refused, known.Sent))
@@ -157,7 +158,7 @@ func Report(dir string) ([]byte, error) {
 				p("| %s | failed: %s | | | |", a.App, a.Error)
 				continue
 			}
-			p("| %s | %s | %s | %s | %d of %d |", a.App, thousands(a.Requests), share(a.Learning.Refused, a.Learning.Sent), share(a.After.Refused, a.After.Sent), a.Hit, a.People)
+			p("| %s | %s | %s | %s | %d of %d |", called(a.App), thousands(a.Requests), share(a.Learning.Refused, a.Learning.Sent), share(a.After.Refused, a.After.Sent), a.Hit, a.People)
 			for k, t := range a.Attacks {
 				if attacks[k] == nil {
 					attacks[k] = &Tally{}
@@ -176,7 +177,11 @@ func Report(dir string) ([]byte, error) {
 		}
 		p("")
 		attackTable(p, attacks)
-		p("**Attackers who keep trying from one address:** %d of %d were blocked altogether, half of them within %d requests. Of 200 attacks, half of the attackers got no more than %d past openwaf.\n", persistent-never, persistent, median(stopped), median(through))
+		most := "nothing"
+		if n := median(through); n > 0 {
+			most = fmt.Sprintf("no more than %d", n)
+		}
+		p("**Attackers who keep trying from one address:** %d of %d were blocked altogether, half of them within %d requests. Of 200 attacks each, half of them got %s past openwaf.\n", persistent-never, persistent, median(stopped), most)
 	}
 
 	if len(tools) > 0 {
@@ -199,7 +204,7 @@ func Report(dir string) ([]byte, error) {
 				if r.Via != "straight" || o == nil {
 					continue
 				}
-				target := r.Target
+				target := called(r.Target)
 				if r.Way != "" && r.Way != "ordinary" {
 					target += "; " + r.Way
 				}

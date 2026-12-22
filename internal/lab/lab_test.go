@@ -95,7 +95,7 @@ func TestReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"| blog | 12,345 | 2 of 10,000 (0.02%) | 0 of 2,345 | 0 of 50 |", "| Short text | 9 of 10 (90%) | 8 of 10 (80%) |",
+		"| Blog | 12,345 | 2 of 10,000 (0.02%) | 0 of 2,345 | 0 of 50 |", "| Short text | 9 of 10 (90%) | 8 of 10 (80%) |",
 		"1 of 2 were blocked altogether", "real websites", "1 websites could not be tried", "| Afterwards, never seen before | 1 of 20 (5%) | 2 of 20 (10%) |",
 		"| sqlmap | Shop | found the hole, stole 21 records | found nothing |", "148 of 150 (99%)", "In 1 of 1 runs",
 	} {
