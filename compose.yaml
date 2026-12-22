@@ -16,7 +16,7 @@ services:
     <<: *openwaf
     command: ["proxy"]
     # IPv4 only: Docker's default network has no IPv6, and would make all IPv6
-    # visitors look like one. See "Docker" in the README to change this.
+    # visitors look like one. See docs/details.md to change this.
     ports: ["0.0.0.0:8080:8080"]
     extra_hosts: ["host.docker.internal:host-gateway"] # reaches apps on this machine
 

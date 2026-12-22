@@ -1,6 +1,7 @@
 # Copy to openwaf.yaml. Only upstream is required.
-# Your app. For one running directly on this machine, use its port here. For one
-# in another container, put both on the same Docker network and use its name.
+# The address of your app. For one running directly on this machine, only change
+# the port, and let the app listen on 172.17.0.1: openwaf can't reach 127.0.0.1.
+# For one in a container, use the name of its service, and see the README.
 upstream: "http://host.docker.internal:3000"
 listen: ":8080"
 data_dir: "/var/lib/openwaf"

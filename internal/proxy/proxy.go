@@ -247,7 +247,7 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 	c.id = p.ids.Identify(r, c.now)
 	if c.id.IP == p.gateway && p.gateway.IsValid() {
 		p.gateOnce.Do(func() {
-			slog.Warn("some visitors arrive through the container's gateway and can't be told apart; this is normal for requests from this machine, otherwise see \"Docker\" in the README", "gateway", p.gateway)
+			slog.Warn("some visitors arrive through the container's gateway and can't be told apart; this is normal for requests from this machine, otherwise see \"If something is wrong\" in the README", "gateway", p.gateway)
 		})
 	}
 	c.trusted = p.cfg.Trusts(c.id.IP, r.Header)
