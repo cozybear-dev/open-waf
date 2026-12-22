@@ -97,8 +97,12 @@ case "${1:-}" in
   tools) # after "apps", which leaves behind what openwaf learned
     fetch_tools; docker build -q -t openwaf-lab-waf "$root" >/dev/null
     for tool in ${2:-sqlmap nuclei zap}; do attack "$tool" straight; attack "$tool" openwaf; done ;;
+  all)
+    fetch; "$0" seeds; "$0" traffic -sites 100 -out /lab/results/latest/traffic
+    "$0" up; "$0" apps -out /lab/results/latest/apps; "$0" tools
+    "$0" report; "$0" down ;;
   report) lab report "/lab/results/${2:-latest}" ;;
-  *) sed -n '2,3p' "$0"; echo "Usage: scripts/lab fetch | traffic [flags] | seeds [n] | up | apps [flags] | tools [tool] | report [folder] | look <app> | down"; exit 2 ;;
+  *) sed -n '2,3p' "$0"; echo "Usage: scripts/lab all | fetch | traffic [flags] | seeds [n] | up | apps [flags] | tools [tool] | report [folder] | look <app> | down"; exit 2 ;;
 esac
 }
 main "$@"; exit

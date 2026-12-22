@@ -19,11 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"openwaf/internal/backstop"
 	"openwaf/internal/config"
 	"openwaf/internal/events"
 	"openwaf/internal/policy"
-	"openwaf/internal/proxy"
 	"openwaf/internal/request"
 	"openwaf/internal/sim"
 )
@@ -305,9 +303,7 @@ func Replay(file string, attacks map[string][]string, o TrafficOptions) (out Sit
 		return fail(err)
 	}
 	defer w.Close()
-	w.Proxy.WrapRules(func(c proxy.Checker) proxy.Checker {
-		return &remembering{Checker: c, seen: map[string]backstop.Result{}}
-	})
+	w.Remember()
 
 	humans := Humans()
 	var regulars []*Person

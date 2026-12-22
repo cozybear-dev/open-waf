@@ -36,11 +36,11 @@ func newTown(t *testing.T, regulars int, tweak ...func(*config.Config)) *town {
 		t.Skip("too slow with the race detector; see TestTunerWorksWhileTheShopIsBusy")
 	}
 	c := &town{World: world(t, func(c *config.Config) {
-		noRules(c)
 		for _, f := range tweak {
 			f(c)
 		}
 	}), t: t, codes: map[int]int{}}
+	c.Remember()
 	for i := range regulars {
 		c.regulars = append(c.regulars, c.Visitor(fmt.Sprintf("10.%d.%d.%d", i%7, i/2, i%2+1), true))
 	}

@@ -38,9 +38,11 @@ For every input of every page the tuner works out what real visitors send: whole
 
 **Expect about four days** from the first visitors to the first blocking rules, on pages with a thousand or more requests a day. Quieter pages take longer and may stop at `score`. To speed that up, let your own tests show what is normal: list their address or a secret header under `trusted_sources`. Trusted sources aren't blocked by learned rules, so keep the list short.
 
-**It is easy on new but harmless things and strict on risky ones.** In text, rules never object to letters, accents or ordinary punctuation, and an apostrophe never gets anyone refused. What they refuse is what attacks are made of, such as angle brackets and semicolons, in places where your visitors don't use them. Fields for numbers, dates and IDs are held to exactly that. Parameters it doesn't know, such as those added by adverts, never get anyone refused.
+**It is easy on new but harmless things and strict on risky ones.** In text, rules never object to letters, accents or ordinary punctuation. An apostrophe never gets anyone refused, and neither do other signs the way people write them: `Smith & Sons`, `"red shoes"`, `50% off`, `$80`. What they refuse is what attacks are made of, such as angle brackets and semicolons, in places where your visitors don't use them. Fields for numbers, dates and IDs are held to exactly that. Parameters it doesn't know, such as those added by adverts, never get anyone refused.
 
 **It repairs itself.** If a rule suddenly refuses several regular visitors for something harmless, it lets such requests pass within minutes, and is adjusted once your app has shown that it accepts them. What could be an attack is still refused meanwhile. Risky changes to a rule that already blocks need regular visitors from 100 different networks. With fewer, they wait for you in `openwaf status`. A single regular who keeps sending something that can do no harm at all, such as `12a` as a house number, is accepted after half a day.
+
+**In watch mode** (`mode: watch`) all of this goes on in the same way, only nobody is refused. openwaf makes the same decisions, learns the same and writes the same log, so `openwaf status` shows exactly what protecting would have done. The bait cookie is still set, and uploads that stall are still cut off.
 
 **After you release a new version** of your app, run `openwaf map --release`. New parameters then don't count against anyone for two days.
 
@@ -62,7 +64,9 @@ Suspicion builds up per visitor and halves every 30 minutes.
 - **Established visitors**, known for a day with 20 or more successful requests, keep working even when someone else at their address is blocked. They also get one mistake with bait before a block.
 - **Other websites can't trip bait for your visitors** by embedding a link or image. On sites without HTTPS browsers say less about where a request came from, so a determined site could still manage it there.
 
-The OWASP attack rules also run on every request, but only as a second opinion. By default matches are just recorded. With `backstop: { mode: score }` they raise suspicion too, up to stage 3. They never block anyone outright. `off` saves the processor time.
+**The second opinion.** The OWASP attack rules know most known attacks, but on their own they misjudge honest visitors now and then. So openwaf asks them only about values that are unusual for their field: values that don't fit the learned rule, or that hold signs nobody uses there. If both agree, the request is refused. That also works for rules that aren't blocking yet, from `score` on, and in free text. If it refuses two regular visitors in different networks, or several newcomers, openwaf does without it for that field for a month.
+
+The attack rules also run on every other request. By default their matches are just recorded. With `backstop: { mode: score }` they raise suspicion too, up to stage 3. They never refuse anything on their own. `off` saves the processor time, and does away with second opinions.
 
 ## The analyst
 

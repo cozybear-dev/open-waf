@@ -6,6 +6,10 @@ upstream: "http://host.docker.internal:3000"
 listen: ":8080"
 data_dir: "/var/lib/openwaf"
 
+# "protect" refuses what doesn't fit. "watch" learns and logs the same, but
+# refuses nobody: "openwaf status" shows what it would have refused.
+mode: protect
+
 # Addresses of load balancers in front of openwaf. Without this, everyone
 # behind a load balancer looks like one visitor.
 trusted_proxies: []
@@ -27,9 +31,11 @@ identity_header: ""
 # If a check fails inside openwaf: "open" lets the request through, "closed" refuses it.
 on_error: open
 
-# The OWASP attack rules. "shadow" records matches. "score" also raises
-# suspicion, up to refusing requests that match while a client is suspect. "off"
-# skips them.
+# The OWASP attack rules. They are asked for a second opinion about values that
+# are unusual for a field, and those are refused if both agree. Other matches are
+# only recorded with "shadow". "score" also raises suspicion for them, up to
+# refusing requests that match while a client is suspect. "off" skips the rules
+# altogether, second opinions included.
 backstop: { mode: shadow }
 
 # Disk space for event logs. The oldest go first.

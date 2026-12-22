@@ -1,6 +1,7 @@
-package lab
+package sim
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,16 @@ import (
 	"openwaf/internal/proxy"
 	"openwaf/internal/request"
 )
+
+// Remember makes the attack rules remember their verdicts, which saves most of
+// the time in a simulation.
+func (w *World) Remember() {
+	w.Proxy.WrapRules(func(c proxy.Checker) proxy.Checker { return remember(c) })
+}
+
+func remember(c proxy.Checker) *remembering {
+	return &remembering{Checker: c, seen: map[string]backstop.Result{}}
+}
 
 // remembering keeps the verdicts of the attack rules. They only depend on the
 // request, and a replay sends each of those many times. Whatever differs by
@@ -24,8 +35,10 @@ type remembering struct {
 func (m *remembering) Check(r *http.Request, in *request.Parsed, addr string, skip func(int) bool) backstop.Result {
 	var b strings.Builder
 	b.WriteString(r.Method + " " + r.URL.String())
-	for _, k := range kept {
-		b.WriteString("\n" + r.Header.Get(k))
+	for _, k := range slices.Sorted(maps.Keys(r.Header)) {
+		if k != "User-Agent" && k != "Accept-Language" && k != "Cookie" {
+			b.WriteString("\n" + k + ": " + strings.Join(r.Header[k], ", "))
+		}
 	}
 	for _, f := range in.Fields {
 		b.WriteString("\n" + f.Loc + ":" + f.Name + "=" + f.Value)

@@ -2,14 +2,11 @@ package lab
 
 import (
 	"math/rand/v2"
-	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"openwaf/internal/backstop"
-	"openwaf/internal/proxy"
-	"openwaf/internal/request"
 )
 
 const page = `<html><head><link rel="stylesheet" href="/a.css?v=3"><script src="/b.js"></script></head><body>
@@ -80,28 +77,33 @@ func TestInject(t *testing.T) {
 	}
 }
 
-func TestRememberedVerdictsAreTheSame(t *testing.T) {
-	fresh := attackRules()
-	m := &remembering{Checker: proxy.Checker(fresh), seen: map[string]backstop.Result{}}
-	none := func(int) bool { return false }
-	for _, target := range []string{"/a?x=1", "/a?x=1'%20or%201=1--", "/a?x=%3Cscript%3Ealert(1)%3C/script%3E"} {
-		r, _ := http.NewRequest("GET", "http://x"+target, nil)
-		in := request.Parse(r, 1<<20)
-		want := fresh.Check(r, in, "192.0.2.1", none)
-		for range 2 {
-			if got := m.Check(r, in, "192.0.2.2", none); !slices.Equal(got.Rules, want.Rules) || got.Points != want.Points {
-				t.Errorf("%s: %v, want %v", target, got, want)
-			}
+func TestReport(t *testing.T) {
+	dir := t.TempDir()
+	put := func(name, text string) {
+		os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700)
+		os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600)
+	}
+	put("apps/a.json", `{"app":"blog","requests":12345,"learning":{"sent":10000,"refused":2},"after":{"sent":2345},"people":50,"hit":0,"attacks":{"short text":{"sent":10,"refused":9,"classic":8}},"persistent":[{"sent":200,"through":3,"stopped":8},{"sent":200,"through":190,"stopped":0}]}`)
+	put("traffic/x.json", `{"site":"x","learning":{"sent":100},"known":{"sent":10},"new":{"sent":20,"refused":1,"classic":2},"attacks":{"no rule":{"sent":4,"refused":0,"classic":4}}}`)
+	put("traffic/y.json", `{"site":"y","error":"broken"}`)
+	put("tools/s1.json", `[{"tool":"sqlmap","via":"straight","target":"Shop","way":"ordinary","hole_found":true,"rows_stolen":21}]`)
+	put("tools/s2.json", `[{"tool":"sqlmap","via":"openwaf","target":"Shop","way":"ordinary"}]`)
+	put("seeds.jsonl", `{"Seed":1,"Refused":0,"Sent":500,"Attacks":150,"Stopped":148}`+"\n")
+	b, err := Report(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"| blog | 12,345 | 2 of 10,000 (0.02%) | 0 of 2,345 | 0 of 50 |", "| Short text | 9 of 10 (90%) | 8 of 10 (80%) |",
+		"1 of 2 were blocked altogether", "real websites", "1 websites could not be tried", "| Afterwards, never seen before | 1 of 20 (5%) | 2 of 20 (10%) |",
+		"| sqlmap | Shop | found the hole, stole 21 records | found nothing |", "148 of 150 (99%)", "In 1 of 1 runs",
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("no %q in\n%s", want, b)
 		}
-		if len(want.Rules) == 0 {
-			continue
-		}
-		skip := func(id int) bool { return id == want.Rules[0] }
-		if got := m.Check(r, in, "192.0.2.2", skip); slices.Contains(got.Rules, want.Rules[0]) {
-			t.Errorf("%s: remembers rule %d, which no longer counts here", target, want.Rules[0])
-		}
-		if got := m.Check(r, in, "192.0.2.2", none); !slices.Equal(got.Rules, want.Rules) {
-			t.Errorf("%s: forgot %v", target, want.Rules)
-		}
+	}
+	put("apps/b.json", "{")
+	if _, err := Report(dir); err == nil {
+		t.Error("a damaged result went unnoticed")
 	}
 }

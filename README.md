@@ -31,9 +31,10 @@ Say your shop has a page `/products?page=2`:
 
 This happens for every field on every page. Quiet pages take longer.
 
-Two more things are at work:
+Three more things are at work:
 
 - **Bait, from the first minute.** Your visitors have no reason to open `/.env`, but attackers try it all the time. Whoever does is blocked for 10 minutes, and for longer if they carry on.
+- **A second opinion.** If something is unusual but might be fine, openwaf also asks a well-known set of attack rules (from OWASP). It only refuses if both agree. This works from about day 3, and in comments too.
 - **Repairs.** If a rule suddenly refuses several of your regular visitors for something harmless, openwaf eases that rule within minutes.
 
 ## Set it up
@@ -120,6 +121,8 @@ openwaf learns from your visitors, so they have to come in through it.
 
 **If your app does its own HTTPS**, the simplest is to put nginx or Caddy in front, as above.
 
+**Rather look before you leap?** Set `mode: watch` in `openwaf.yaml`. openwaf then learns as usual but refuses nobody, and `ow status` shows what it would have refused, and how many of those were regular visitors. When you're happy with that, change it to `mode: protect`.
+
 **Then close the direct way to your app**, so that nobody can go around openwaf. Its own port shouldn't be reachable from the internet.
 
 That's all. The rest goes by itself.
@@ -133,6 +136,7 @@ Usually there is nothing to do. `ow status` shows how far it is: in the first da
 | `ow status` says "Waiting for you" | openwaf isn't sure whether something is normal. Decide with `ow policy accept <id>` or `ow policy dismiss <id>`. |
 | A visitor says they were refused | Ask for the reference on their screen. `ow explain <reference>` shows why. If they were blocked, `ow client unblock <id>` lets them back in. |
 | You release a new version of your app | `ow map --release` |
+| `ow status` shows refused regulars | They may have been refused by mistake. `ow policy log` shows which rules changed and why. openwaf repairs most of this itself. |
 | You changed `openwaf.yaml` | `docker compose restart` |
 
 ## If something is wrong
