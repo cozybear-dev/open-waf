@@ -301,19 +301,7 @@ func deliberate(r *http.Request) bool {
 	if strings.Contains(h.Get("Sec-Purpose"), "prefetch") || strings.Contains(h.Get("Purpose"), "prefetch") {
 		return false
 	}
-	if h.Get("Sec-Fetch-Site") == "" {
-		if strings.HasPrefix(h.Get("Accept"), "image/") {
-			return false
-		}
-		if ref, err := url.Parse(h.Get("Referer")); err == nil && ref.Host != "" && !strings.EqualFold(ref.Host, r.Host) {
-			return false
-		}
-		// Without a port, since a load balancer may leave that out.
-		if from, err := url.Parse(h.Get("Origin")); h.Get("Origin") != "" && (err != nil || !strings.EqualFold(from.Hostname(), (&url.URL{Host: r.Host}).Hostname())) {
-			return false
-		}
-	}
-	if h.Get("Sec-Fetch-Site") == "cross-site" {
+	if CrossSite(r) || (h.Get("Sec-Fetch-Site") == "" && strings.HasPrefix(h.Get("Accept"), "image/")) {
 		return false
 	}
 	switch h.Get("Sec-Fetch-Dest") {
@@ -321,4 +309,19 @@ func deliberate(r *http.Request) bool {
 		return true
 	}
 	return false
+}
+
+// CrossSite reports whether a request comes from a page of another website, as
+// far as the browser says.
+func CrossSite(r *http.Request) bool {
+	h := r.Header
+	if site := h.Get("Sec-Fetch-Site"); site != "" {
+		return site == "cross-site"
+	}
+	if ref, err := url.Parse(h.Get("Referer")); err == nil && ref.Host != "" && !strings.EqualFold(ref.Host, r.Host) {
+		return true
+	}
+	// Without a port, since a load balancer may leave that out.
+	from, err := url.Parse(h.Get("Origin"))
+	return h.Get("Origin") != "" && (err != nil || !strings.EqualFold(from.Hostname(), (&url.URL{Host: r.Host}).Hostname()))
 }

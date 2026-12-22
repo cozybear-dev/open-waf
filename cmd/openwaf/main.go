@@ -182,6 +182,8 @@ func describe(reason string) string {
 		return "tried to sign in while far more sign-ins fail than normal, so strangers have to take turns"
 	case reason == limits.Parallel:
 		return "sent more than 10 sign-ins at the same time"
+	case reason == limits.Hidden:
+		return "sent something to a sign-in page in a way that openwaf can't read"
 	case reason == limits.Stuffing:
 		return "failed to sign in to one account after another"
 	case reason == "second-opinion":

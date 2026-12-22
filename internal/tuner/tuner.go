@@ -80,7 +80,11 @@ func New(cfg *config.Config, now func() time.Time) (*Tuner, error) {
 	t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return slices.Contains(t.policy.Decoys, d) })
 	t.st.NoTraps = slices.DeleteFunc(t.st.NoTraps, func(d string) bool { return !slices.Contains(t.policy.NoTraps, d) })
 	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return !hasPattern(t.policy, x.ID) })
-	t.takeLimits(t.policy, true)
+	if found {
+		t.editedLimits()
+	} else {
+		t.takeLimits(t.policy)
+	}
 	t.base = t.own(t.policy)
 	// After a crash between writing the policy and writing the state.
 	published := t.policy.Rules()
@@ -231,7 +235,7 @@ func (t *Tuner) publish() error {
 		if err := errors.Join(writeJSON(t.historyPath(version), next), writeJSON(t.policyPath(), next)); err != nil {
 			return err
 		}
-		t.policy = next
+		t.policy, t.st.Published = next, next.Items
 		slog.Info("policy published", "version", version, "changes", len(t.changes))
 		os.Remove(t.historyPath(version - keepHistory))
 	}
@@ -420,7 +424,7 @@ func (t *Tuner) Rollback(version int) error {
 	t.st.NoBait = slices.DeleteFunc(t.st.NoBait, func(d string) bool { return slices.Contains(then.Decoys, d) })
 	t.st.NoTraps = slices.DeleteFunc(t.st.NoTraps, func(d string) bool { return !slices.Contains(then.NoTraps, d) })
 	t.st.Temporary = slices.DeleteFunc(t.st.Temporary, func(x Temporary) bool { return !hasPattern(then, x.ID) })
-	t.takeLimits(then, false)
+	t.takeLimits(then)
 	for i := range t.st.Proposals {
 		// What was in force before that version stays so.
 		if f := &t.st.Proposals[i]; f.Done.IsZero() || (f.Status == "in force" && !t.inForce(*f)) {

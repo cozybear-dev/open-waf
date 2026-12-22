@@ -13,6 +13,7 @@ var orders = policy.Items{Max: 25, Mean: 3, Own: map[string]int{"c_boss": 500, "
 
 // open returns how many of the items 1 to n a visitor gets to see.
 func open(s *Items, l policy.Items, v Visitor, from, n int, now time.Time) (seen int) {
+	s.Came(v, now)
 	for i := range n {
 		if _, ok := s.Take(v, "/orders/{int}", uint64(from+i), now, func(c Count) bool { over, _ := Over(l, v, c); return over }); ok {
 			seen++
@@ -129,6 +130,9 @@ func TestItemsForgetsAndStaysSmall(t *testing.T) {
 		for name := range x.pages {
 			n += cost(name)
 		}
+		if x.people != nil {
+			n += len(x.people.cur) + len(x.people.prev)
+		}
 		n += subjectCost
 	}
 	if n != s.units {
@@ -242,5 +246,41 @@ func TestColleagueOfSomeoneBusy(t *testing.T) {
 	open(s, orders, Visitor{Key: "c_boss", Addr: "a_1", Cookie: true, Regular: true, Alone: true}, 0, 500, t0)
 	if got := open(s, orders, Visitor{Key: "c_2", Addr: "a_1", Cookie: true, Regular: true}, 1000, 40, t0); got != 40 {
 		t.Errorf("%d of 40", got)
+	}
+}
+
+// Eighty people follow a link that is different for each of them, and go on from
+// there. Their first visit has no cookie, so it can't show who they are.
+func TestLinkOfOnesOwn(t *testing.T) {
+	s, refused := NewItems(), 0
+	for n := range 80 {
+		at := t0.Add(time.Duration(n) * 20 * time.Second)
+		refused += 1 - open(s, orders, Visitor{Key: "a_1", Addr: "a_1"}, n, 1, at)
+		s.Came(Visitor{Key: fmt.Sprint("c_", n), Addr: "a_1", Cookie: true}, at.Add(5*time.Second)) // some other page
+	}
+	if refused > 0 {
+		t.Errorf("%d refused", refused)
+	}
+}
+
+func TestShopWithManyCategories(t *testing.T) {
+	s, rng := NewItems(), rand.New(rand.NewPCG(5, 6))
+	for n := range 2000 {
+		v := Visitor{Key: fmt.Sprint("c_", n%60), Addr: "a_1", Cookie: true}
+		now := t0.Add(time.Duration(n) * time.Second)
+		s.Came(v, now)
+		page := fmt.Sprintf("/c%d/{int}", rng.IntN(400))
+		if _, ok := s.Take(v, page, uint64(n), now, func(c Count) bool { over, _ := Over(orders, v, c); return over }); !ok {
+			t.Fatalf("request %d refused", n)
+		}
+	}
+}
+
+// A program that opens a lot doesn't use up the room of newcomers at its address.
+func TestProgramNextToNewcomers(t *testing.T) {
+	s := NewItems()
+	open(s, orders, Visitor{Key: "a_1", Addr: "a_1", Regular: true}, 0, 90, t0)
+	if got := open(s, orders, Visitor{Key: "c_1", Addr: "a_1", Cookie: true}, 500, 10, t0); got != 10 {
+		t.Errorf("%d of 10", got)
 	}
 }

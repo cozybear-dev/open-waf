@@ -11,8 +11,9 @@ var (
 	accountWords = [][]string{
 		{"username", "userid", "user", "email", "mail", "benutzer", "benutzername", "gebruiker", "gebruikersnaam", "usuario", "utilisateur", "utente", "correo", "courriel"},
 		{"login", "log", "account", "uid", "member", "customer", "identifier", "identity", "identifiant", "nick", "nickname", "phone", "telephone", "tel", "mobile"},
-		{"name", "id"},
 	}
+	// Names of people, companies and forms are no accounts.
+	otherNames   = []string{"form", "first", "last", "middle", "full", "display", "company", "file", "page", "product", "field", "city", "street"}
 	afterAccount = []string{"address", "name", "id", "number", "nr", "no", "adres", "naam"}
 	buttons      = []string{"login", "log in", "signin", "sign in", "submit", "inloggen", "anmelden", "1", "0", "true", "false", "on", "yes"}
 )
@@ -55,6 +56,9 @@ func AccountName(name, value string) int {
 		if slices.Contains(set, last) || (slices.Contains(afterAccount, last) && slices.Contains(set, before)) {
 			return i + 1
 		}
+	}
+	if (last == "name" && !slices.Contains(otherNames, before)) || (last == "id" && before == "") {
+		return len(accountWords) + 1
 	}
 	return 0
 }

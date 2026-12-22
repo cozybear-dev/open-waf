@@ -60,7 +60,7 @@ func (p *Proxy) reserve(c *call, r *http.Request) int64 {
 		return p.cfg.MaxInspectBytes
 	}
 	need := p.cfg.MaxInspectBytes
-	if r.ContentLength > 0 {
+	if enc := r.Header.Get("Content-Encoding"); r.ContentLength > 0 && (enc == "" || enc == "identity") { // others may grow
 		need = min(need, r.ContentLength)
 	}
 	p.holdMu.Lock()

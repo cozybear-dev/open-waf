@@ -17,7 +17,7 @@ func TestSignInFields(t *testing.T) {
 		want        int
 	}{
 		{"username", "ann", 1}, {"user_name", "ann", 1}, {"session[email]", "a@b.c", 1}, {"emailAddress", "a@b.c", 1}, {"_username", "ann", 1},
-		{"log", "ann", 2}, {"login", "ann", 2}, {"account_number", "123", 2}, {"customerId", "7", 2}, {"wpName", "ann", 3}, {"id", "7", 3},
+		{"log", "ann", 2}, {"login", "ann", 2}, {"account_number", "123", 2}, {"customerId", "7", 2}, {"wpName", "ann", 3}, {"id", "7", 3}, {"name", "ann", 3}, {"form_build_id", "x", 0}, {"client_id", "x", 0}, {"firstName", "Ann", 0},
 		{"Login", "Login", 0}, {"wpLoginAttempt", "Log in", 0}, {"login", "Sign in", 0}, {"wploginToken", "abc", 0}, {"remember", "1", 0}, {"mail", "on", 0}, {"redirect_to", "/", 0},
 	} {
 		if got := AccountName(c.name, c.value); got != c.want {

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	maxFields    = 512
+	maxFields    = 512 // in the address, and as many in the body
 	maxDepth     = 64
 	maxPartBytes = 64 << 10
 	maxTokens    = 20_000 // in a JSON body
@@ -46,6 +46,8 @@ type Parsed struct {
 	OddNames    []string // field names whose text the shape hides
 	Err         error    // why the body couldn't be read, if it couldn't
 	Others      []Place  // what else the address may mean to the app
+
+	inAddress, inBody int
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
@@ -67,7 +69,11 @@ func (p *Parsed) named(raw string) string {
 }
 
 func (p *Parsed) add(f Field) bool {
-	if len(p.Fields) >= maxFields {
+	n := &p.inBody
+	if f.Loc == "path" || f.Loc == "query" { // or what is in one could hide the other
+		n = &p.inAddress
+	}
+	if *n++; *n > maxFields {
 		p.flag("too_many_fields")
 		return false
 	}
@@ -180,12 +186,11 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 		return
 	}
 	if enc := strings.ToLower(strings.Join(r.Header.Values("Content-Encoding"), ",")); enc != "" && enc != "identity" {
-		var whole, ok bool
-		if buf, whole, ok = unpack(enc, buf, limit); !ok {
-			p.flag("encoded_body")
-			return
+		if plain, whole, ok := unpack(enc, buf, limit); ok {
+			buf, cut = plain, cut || !whole
+		} else {
+			p.flag("encoded_body") // and read it as it is, as an app does that ignores the header
 		}
-		cut = cut || !whole
 	}
 	switch {
 	case isJSON:

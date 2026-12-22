@@ -29,6 +29,9 @@ const (
 
 	// RegularShare is how much further regulars may go than others.
 	RegularShare = 4
+
+	// Paused is how much further everyone may go while a limit is paused.
+	Paused = 10
 )
 
 // Visitor is who opens something. Those with a cookie are counted by themselves
@@ -42,10 +45,18 @@ type Visitor struct {
 
 // group is where a visitor is counted together with others.
 func (v Visitor) group() string {
-	if v.Cookie && v.Regular {
+	if v.Regular {
 		return "r|" + v.Addr
 	}
 	return v.Addr
+}
+
+// self is where a visitor is counted alone.
+func (v Visitor) self() string {
+	if v.Cookie {
+		return v.Key
+	}
+	return "1|" + v.Key
 }
 
 // Count is how many different items a visitor has opened on a page within the
@@ -58,7 +69,7 @@ type Count struct {
 }
 
 type opened struct {
-	at        int64
+	at, used  int64
 	cur, prev map[uint64]struct{}
 	old       int // of prev that aren't in cur
 }
@@ -66,6 +77,7 @@ type opened struct {
 type subject struct {
 	at      int64
 	pages   map[string]*opened
+	people  *opened   // the cookies that came back
 	offence time.Time // the last one that counted
 	since   int       // offences after that
 }
@@ -74,7 +86,8 @@ type Items struct {
 	mu    sync.Mutex
 	who   map[string]*subject
 	units int
-	most  int // size of who at its largest since it was made
+	most  int   // size of who at its largest since it was made
+	turn  int64 // counts what is added, to know what was used last
 }
 
 func NewItems() *Items { return &Items{who: map[string]*subject{}} }
@@ -90,10 +103,10 @@ func (o *opened) has(item uint64) bool {
 func (o *opened) count() int { return len(o.cur) + o.old }
 
 func (s *Items) roll(o *opened, at int64) {
-	switch at - o.at {
-	case 0:
+	switch {
+	case at <= o.at: // a request that took long tells of an earlier time
 		return
-	case 1:
+	case at == o.at+1:
 		s.units -= len(o.prev)
 		o.prev, o.old = o.cur, len(o.cur)
 	default:
@@ -131,16 +144,26 @@ func (s *Items) add(who, page string, item uint64, at int64) {
 	o := x.pages[page]
 	if o == nil {
 		if len(x.pages) >= maxItemPages {
-			for name, old := range x.pages {
-				s.units -= len(old.cur) + len(old.prev) + cost(name)
-				delete(x.pages, name)
-				break
+			oldest := ""
+			for name, o := range x.pages {
+				if oldest == "" || o.used < x.pages[oldest].used {
+					oldest = name
+				}
 			}
+			old := x.pages[oldest]
+			s.units -= len(old.cur) + len(old.prev) + cost(oldest)
+			delete(x.pages, oldest)
 		}
 		o = &opened{at: at, cur: map[uint64]struct{}{}}
 		x.pages[page] = o
 		s.units += cost(page)
 	}
+	s.turn++
+	o.used = s.turn
+	s.count(o, item, at)
+}
+
+func (s *Items) count(o *opened, item uint64, at int64) {
 	s.roll(o, at)
 	if _, ok := o.cur[item]; !ok && o.count() < maxItems {
 		if _, before := o.prev[item]; before {
@@ -165,8 +188,31 @@ func (s *Items) remove(who, page string, item uint64, at int64) {
 	}
 }
 
-// people is where the cookies at an address are counted.
-const people = "\x00people"
+// Came notes a visitor who came back with their cookie, whatever for. That shows
+// how many people there are at an address.
+func (s *Items) Came(v Visitor, now time.Time) {
+	if !v.Cookie {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := now.UnixNano() / int64(half)
+	x := s.subject(v.group(), at)
+	if x.people == nil {
+		x.people = &opened{at: at, cur: map[uint64]struct{}{}}
+	}
+	most := maxNewcomers
+	if v.Regular {
+		most = maxRegulars
+	}
+	var h uint64
+	for _, b := range []byte(v.Key) { // it is a hash already
+		h = h*1099511628211 + uint64(b)
+	}
+	if s.roll(x.people, at); x.people.has(h) || x.people.count() < most {
+		s.count(x.people, h, at)
+	}
+}
 
 func (s *Items) look(v Visitor, page string, item uint64, now time.Time) (c Count) {
 	at := now.UnixNano() / int64(half)
@@ -187,15 +233,16 @@ func (s *Items) look(v Visitor, page string, item uint64, now time.Time) (c Coun
 		return o.count() + 1, true
 	}
 	if v.Alone {
-		c.Own, c.New = one(v.Key)
+		c.Own, c.New = one(v.self())
 		return c
 	}
 	c.All, c.New = one(v.group())
 	if v.Cookie {
 		c.Own, c.New = one(v.Key)
 	}
-	if o := s.find(v.group(), people, at); o != nil {
-		c.People = o.count()
+	if x := s.who[v.group()]; x != nil && x.people != nil {
+		s.roll(x.people, at)
+		c.People = x.people.count()
 	}
 	return c
 }
@@ -230,23 +277,12 @@ func (s *Items) put(v Visitor, page string, item uint64, now time.Time) {
 	at := now.UnixNano() / int64(half)
 	defer s.tidy(at)
 	if v.Alone {
-		s.add(v.Key, page, item, at)
+		s.add(v.self(), page, item, at)
 		return
 	}
 	s.add(v.group(), page, item, at)
 	if v.Cookie {
 		s.add(v.Key, page, item, at)
-		most := maxNewcomers
-		if v.Regular {
-			most = maxRegulars
-		}
-		var h uint64
-		for _, b := range []byte(v.Key) { // it is a hash already
-			h = h*1099511628211 + uint64(b)
-		}
-		if o := s.find(v.group(), people, at); o == nil || o.has(h) || o.count() < most {
-			s.add(v.group(), people, h, at)
-		}
 	}
 }
 
@@ -257,7 +293,7 @@ func (s *Items) Drop(v Visitor, page string, item uint64, now time.Time) {
 	at := now.UnixNano() / int64(half)
 	s.remove(v.group(), page, item, at)
 	if v.Cookie || v.Alone {
-		s.remove(v.Key, page, item, at)
+		s.remove(v.self(), page, item, at)
 	}
 }
 
@@ -311,6 +347,9 @@ func (s *Items) drop(who string) {
 	for name, o := range s.who[who].pages {
 		s.units -= len(o.cur) + len(o.prev) + cost(name)
 	}
+	if o := s.who[who].people; o != nil {
+		s.units -= len(o.cur) + len(o.prev)
+	}
 	s.units -= subjectCost
 	delete(s.who, who)
 }
@@ -336,7 +375,7 @@ func Over(l policy.Items, v Visitor, c Count) (over bool, upTo int) {
 	// makes room for what one normally opens and more: this may be a school, an
 	// office or a mobile network.
 	room := c.People * max(int(3*l.Mean), l.Max/2)
-	if v.Regular && v.Cookie {
+	if v.Regular {
 		room = c.People * l.Max
 	}
 	if c.All > max(most+room, l.Own[v.Addr]) {

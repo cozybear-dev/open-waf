@@ -108,17 +108,18 @@ type state struct {
 	Refused  learn.Refusals       `json:"refused"` // in the last week
 	Caught   learn.Caught         `json:"caught"`
 
-	Proposals  []Filed              `json:"proposals,omitempty"`
-	Filed      int                  `json:"filed,omitempty"`      // for numbering
-	Looked     time.Time            `json:"looked,omitzero"`      // when the analyst last went over the evidence
-	Merged     []string             `json:"merged,omitempty"`     // paths merged on a proposal
-	Bait       []string             `json:"bait,omitempty"`       // added on a proposal
-	NoBait     []string             `json:"no_bait,omitempty"`    // and taken out
-	NoTraps    []string             `json:"no_traps,omitempty"`   // the same for traps in pages and bait from the settings
-	Exclusions []policy.Exclusion   `json:"exclusions,omitempty"` // added on a proposal
-	Items      map[string]*limit    `json:"items,omitempty"`      // how much visitors may open
-	Temporary  []Temporary          `json:"temporary,omitempty"`
-	Added      map[string]time.Time `json:"added,omitempty"` // when bait and exclusions were
+	Proposals  []Filed                 `json:"proposals,omitempty"`
+	Filed      int                     `json:"filed,omitempty"`      // for numbering
+	Looked     time.Time               `json:"looked,omitzero"`      // when the analyst last went over the evidence
+	Merged     []string                `json:"merged,omitempty"`     // paths merged on a proposal
+	Bait       []string                `json:"bait,omitempty"`       // added on a proposal
+	NoBait     []string                `json:"no_bait,omitempty"`    // and taken out
+	NoTraps    []string                `json:"no_traps,omitempty"`   // the same for traps in pages and bait from the settings
+	Exclusions []policy.Exclusion      `json:"exclusions,omitempty"` // added on a proposal
+	Items      map[string]*limit       `json:"items,omitempty"`      // how much visitors may open
+	Published  map[string]policy.Items `json:"published,omitempty"`  // the same as we last wrote it, to see what someone else has changed
+	Temporary  []Temporary             `json:"temporary,omitempty"`
+	Added      map[string]time.Time    `json:"added,omitempty"` // when bait and exclusions were
 }
 
 func newState() *state {

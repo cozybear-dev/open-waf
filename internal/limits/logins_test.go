@@ -16,10 +16,14 @@ type bench struct {
 	n   int
 }
 
+func mail(n uint64) []Name { return []Name{{"email", 1, n}} }
+
 // newBench is a page where someone has signed in before.
 func newBench() *bench {
 	b := &bench{Logins: NewLogins(), now: t0.Add(-day)}
-	b.signIn("first", "first", true, false)
+	b.signIn("first", "first", true, false, "x")
+	b.wait(time.Hour)
+	b.signIn("first", "first", true, false, "x")
 	b.now = t0
 	return b
 }
@@ -41,7 +45,7 @@ func (b *bench) signIn(who, account string, works, regular bool, password ...str
 		secret = account + password[0]
 	}
 	net, _, _ := strings.Cut(who, "/")
-	t := Try{Who: who, Addr: who, Net: "n_" + net, Regular: regular, Accounts: []uint64{code(account)}, Secret: code(secret), Page: "POST /login"}
+	t := Try{Who: who, Addr: who, Net: "n_" + net, Regular: regular, Names: mail(code(account)), Password: code(secret), Page: "POST /login"}
 	if regular {
 		t.Who = "c_" + account
 	}
@@ -264,7 +268,7 @@ func TestAttackersCantPretendItIsBroken(t *testing.T) {
 	b, caught := newBench(), 0
 	b.signIn("evil", "mine", true, true)
 	for n := range 60 {
-		t := Try{Who: "c_mine", Addr: "evil", Net: "n_evil", Regular: true, Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "POST /login"}
+		t := Try{Who: "c_mine", Addr: "evil", Net: "n_evil", Regular: true, Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}
 		if b.Ask(t, b.now) == "" && b.Done(t, Denied, b.now) {
 			caught++
 		}
@@ -279,23 +283,23 @@ func TestAttackersCantPretendItIsBroken(t *testing.T) {
 func TestAtTheSameTime(t *testing.T) {
 	b, through := newBench(), 0
 	for n := range 200 {
-		if b.Ask(Try{Who: "a", Addr: "a", Net: "n", Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "p"}, b.now) == "" {
+		if b.Ask(Try{Who: "a", Addr: "a", Net: "n", Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "p"}, b.now) == "" {
 			through++
 		}
 	}
 	if through != maxUnderway {
 		t.Errorf("%d under way at once", through)
 	}
-	same := Try{Who: "b", Addr: "b", Net: "n", Accounts: []uint64{7}, Secret: 7, Page: "p"}
+	same := Try{Who: "b", Addr: "b", Net: "n", Names: mail(7), Password: 7, Page: "p"}
 	for range 200 { // a program that has the right password
 		if why := b.Ask(same, b.now); why != "" {
 			t.Fatal(why)
 		}
 	}
 	for n := range 10 {
-		b.Done(Try{Who: "a", Addr: "a", Net: "n", Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "p"}, Unknown, b.now)
+		b.Done(Try{Who: "a", Addr: "a", Net: "n", Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "p"}, Unknown, b.now)
 	}
-	if why := b.Ask(Try{Who: "a", Addr: "a", Net: "n", Accounts: []uint64{99}, Secret: 99, Page: "p"}, b.now); why != "" {
+	if why := b.Ask(Try{Who: "a", Addr: "a", Net: "n", Names: mail(99), Password: 99, Page: "p"}, b.now); why != "" {
 		t.Error("answers we can't read count as failures:", why)
 	}
 }
@@ -321,7 +325,7 @@ func TestNormalSurvivesARestart(t *testing.T) {
 func TestMemoryIsBounded(t *testing.T) {
 	b := newBench()
 	for n := range 200_000 {
-		tr := Try{Who: fmt.Sprint("a", n), Addr: fmt.Sprint("a", n), Net: fmt.Sprint("n", n/9), Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: fmt.Sprint("p", n%5000)}
+		tr := Try{Who: fmt.Sprint("a", n), Addr: fmt.Sprint("a", n), Net: fmt.Sprint("n", n/9), Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: fmt.Sprint("p", n%5000)}
 		if b.Ask(tr, b.now) == "" {
 			b.Done(tr, Denied, b.now)
 		}
@@ -403,7 +407,7 @@ func TestCrowdOnTheFirstDay(t *testing.T) {
 func TestPageThatAlwaysAsks(t *testing.T) {
 	l := NewLogins()
 	for n := range 100 {
-		x := Try{Who: "admin", Addr: "admin", Net: "n", Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "POST /users/new"}
+		x := Try{Who: "admin", Addr: "admin", Net: "n", Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /users/new"}
 		if why := l.Ask(x, t0); why != "" || l.Done(x, Asked, t0) {
 			t.Fatalf("user %d: %q", n, why)
 		}
@@ -412,21 +416,22 @@ func TestPageThatAlwaysAsks(t *testing.T) {
 
 // Some send you back to the same page once you are in, and ask again otherwise.
 func TestBackToTheSamePage(t *testing.T) {
-	l, stuffing := NewLogins(), 0
+	l, stuffing, now := NewLogins(), 0, t0
 	try := func(who string, n int, how Outcome) {
-		x := Try{Who: who, Addr: who, Net: who, Accounts: []uint64{uint64(n + 1)}, Secret: code(fmt.Sprint(n, how)), Page: "POST /my-account"}
-		if why := l.Ask(x, t0); why != "" {
+		x := Try{Who: who, Addr: who, Net: who, Names: mail(uint64(n + 1)), Password: code(fmt.Sprint(n, how)), Page: "POST /my-account"}
+		if why := l.Ask(x, now); why != "" {
 			t.Fatalf("%s %d: %s", who, n, why)
 		}
-		if l.Done(x, how, t0) {
+		if l.Done(x, how, now) {
 			stuffing++
 		}
 	}
-	for n := range 60 {
+	for n := range 120 {
 		if n%3 == 0 {
-			try("office", n, Asked)
+			try("office", n%60, Asked)
 		}
-		try("office", n, SamePage)
+		try("office", n%60, SamePage)
+		now = now.Add(5 * time.Second)
 	}
 	if stuffing > 0 {
 		t.Errorf("an office is charged %d times", stuffing)
@@ -478,7 +483,7 @@ func TestOthersKeepTheirTurn(t *testing.T) {
 func TestSchoolClass(t *testing.T) {
 	b := newBench()
 	for n := range 30 { // all press the button at once
-		if why := b.Ask(Try{Who: "school", Addr: "school", Net: "n", Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "POST /login"}, b.now); why != "" {
+		if why := b.Ask(Try{Who: "school", Addr: "school", Net: "n", Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}, b.now); why != "" {
 			t.Fatalf("pupil %d: %s", n, why)
 		}
 	}
@@ -488,7 +493,7 @@ func TestSchoolClass(t *testing.T) {
 func TestHiddenAmongOthers(t *testing.T) {
 	b, through := newBench(), 0
 	for n := range 400 {
-		x := Try{Who: fmt.Sprint("bot", n), Addr: fmt.Sprint("bot", n), Net: fmt.Sprint("net", n), Accounts: []uint64{uint64(n + 1), code("ann")}, Secret: uint64(n + 1), Page: "POST /login"}
+		x := Try{Who: fmt.Sprint("bot", n), Addr: fmt.Sprint("bot", n), Net: fmt.Sprint("net", n), Names: []Name{{"username", 1, uint64(n + 1)}, {"email", 1, code("ann")}}, Password: uint64(n + 1), Page: "POST /login"}
 		if b.Ask(x, b.now) == "" {
 			b.Done(x, Denied, b.now)
 			through++
@@ -515,5 +520,197 @@ func TestNormalIsHardToRaise(t *testing.T) {
 	}
 	if n := b.pages["POST /login"].normal; n > 80 {
 		t.Errorf("normal went up to %d", n)
+	}
+}
+
+// Signing up fails for all kinds of reasons, and works once for everyone.
+func TestSigningUp(t *testing.T) {
+	l, now := NewLogins(), t0
+	for n := range 200 {
+		x := Try{Who: "school", Addr: "school", Net: "n", Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /register"}
+		how := Denied
+		if n%5 == 0 {
+			how = Worked
+		}
+		if why := l.Ask(x, now); why != "" || l.Done(x, how, now) {
+			t.Fatalf("pupil %d: %q", n, why)
+		}
+		now = now.Add(20 * time.Second)
+	}
+}
+
+// form is a sign-in with more in it than the account and the password.
+func (b *bench) form(who string, works bool, password uint64, names ...Name) (string, bool) {
+	x := Try{Who: who, Addr: who, Net: "n_" + who, Names: names, Password: password, Page: "POST /login"}
+	if why := b.Ask(x, b.now); why != "" {
+		return why, false
+	}
+	how := Denied
+	if works {
+		how = Worked
+	}
+	return "", b.Done(x, how, b.now)
+}
+
+func TestFieldsThatDontNameTheAccount(t *testing.T) {
+	b := newBench()
+	form := func(who string, works bool, password uint64) (string, bool) {
+		b.n++
+		return b.form(who, works, password, Name{"email", 1, code(who)}, Name{"form_id", 2, uint64(b.n)}, Name{"tenant_id", 2, 7})
+	}
+	for n := range 40 {
+		form(fmt.Sprint("p", n), true, uint64(n))
+		b.wait(time.Minute)
+	}
+	for n := range 9 { // someone who has forgotten it
+		if why, s := form("ann", false, uint64(1000+n)); why != "" || s {
+			t.Fatalf("try %d: %q %t", n, why, s)
+		}
+		b.wait(time.Minute)
+	}
+	b = newBench() // here the same field comes first
+	form = func(who string, works bool, password uint64) (string, bool) {
+		return b.form(who, works, password, Name{"account", 1, 7}, Name{"email", 1, code(who)})
+	}
+	for n := range 10 {
+		form(fmt.Sprint("p", n), true, uint64(n))
+	}
+	for n := range 60 { // an attack on many accounts from many places
+		form(fmt.Sprint("bot", n), false, uint64(n))
+		b.wait(20 * time.Second)
+	}
+	for n := range 10 {
+		who := fmt.Sprint("new", n)
+		form(who, false, 1)
+		if why, _ := form(who, true, 2); why != "" {
+			t.Errorf("newcomer %d with one typo: %s", n, why)
+		}
+	}
+}
+
+// Fields that the form doesn't have are ignored, however good they look.
+func TestInventedFields(t *testing.T) {
+	b := newBench()
+	for n := range 20 {
+		b.form(fmt.Sprint("p", n), true, uint64(n), Name{"login", 2, uint64(n + 1)})
+	}
+	through := 0
+	for n := range 400 {
+		junk := []Name{{"email", 1, uint64(10_000 + n)}, {"username", 1, uint64(20_000 + n)}, {"login", 2, code("ann")}}
+		if why, _ := b.form("evil", false, uint64(n), junk...); why == "" {
+			through++
+		}
+		b.wait(time.Second)
+	}
+	if through > 20 {
+		t.Errorf("%d of 400 guesses for one account", through)
+	}
+	// An account of one's own next to it doesn't wipe the failures.
+	b, through = newBench(), 0
+	for n := range 300 {
+		b.form("evil", true, 1, Name{"user", 1, code("mine")}, Name{"email", 1, code("ann")})
+		if why, _ := b.form("evil", false, uint64(n+5), Name{"user", 1, code("ann")}); why == "" {
+			through++
+		}
+		b.wait(time.Second)
+	}
+	if through > 20 {
+		t.Errorf("%d of 300 guesses next to an account of their own", through)
+	}
+}
+
+func TestStockOfOldCookies(t *testing.T) {
+	b, through, caught := newBench(), 0, 0
+	try := func(n int, account uint64) {
+		x := Try{Who: fmt.Sprint("c_", n%90), Addr: "evil", Net: "n_evil", Regular: true, Names: mail(account), Password: uint64(n + 1), Page: "POST /login"}
+		if b.Ask(x, b.now) == "" {
+			through++
+			if b.Done(x, Denied, b.now) {
+				caught++
+			}
+		}
+		b.wait(time.Second)
+	}
+	for n := range 360 {
+		try(n, uint64(n+1))
+	}
+	if caught < 300 {
+		t.Errorf("%d of 360 accounts counted", caught)
+	}
+	b, through = newBench(), 0
+	for n := range 810 {
+		try(n, 1)
+	}
+	if through > 40 {
+		t.Errorf("%d passwords for one account", through)
+	}
+}
+
+func TestOneTypoBeforeTheClass(t *testing.T) {
+	b := newBench()
+	b.signIn("school", "pupil0", false, false)
+	b.wait(20 * time.Minute)
+	for n := range 30 {
+		if why := b.Ask(Try{Who: "school", Addr: "school", Net: "n", Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}, b.now); why != "" {
+			t.Fatalf("pupil %d: %s", n, why)
+		}
+	}
+}
+
+func TestStuffingThroughAnotherWebsite(t *testing.T) {
+	b, through := newBench(), 0
+	for n := range 300 {
+		x := Try{Who: "x|a", Addr: "x|a", Net: "x|n", Foreign: true, Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}
+		if b.Ask(x, b.now) == "" {
+			b.Done(x, Denied, b.now)
+			through++
+		}
+		b.wait(31 * time.Second)
+	}
+	if through > 30 {
+		t.Errorf("%d of 300", through)
+	}
+}
+
+// Pages that take any password don't push out the one where people sign in.
+func TestMadeUpSignInPages(t *testing.T) {
+	b := newBench()
+	for n := range 50 {
+		b.signIn(fmt.Sprint("p", n), fmt.Sprint("p", n), true, false)
+	}
+	for n := range 2000 {
+		x := Try{Who: "evil", Addr: "evil", Net: "evil", Password: uint64(n%2 + 1), Page: fmt.Sprint("GET /", n/2)}
+		b.Ask(x, b.now)
+		b.Done(x, Worked, b.now)
+		b.wait(time.Minute)
+	}
+	if !b.Known("POST /login") {
+		t.Error("forgotten")
+	}
+}
+
+// Slow requests tell of an earlier time than those that came after them.
+func TestTimeThatGoesBack(t *testing.T) {
+	var w window
+	at := t0.Add(slot + time.Second)
+	for range 30 {
+		w.add(at, slot)
+	}
+	if n := w.count(at.Add(-2*time.Second), slot); n < 29 {
+		t.Errorf("%v left", n)
+	}
+	if n := w.count(at, slot); n != 30 {
+		t.Errorf("%v left", n)
+	}
+	s, v := NewItems(), Visitor{Key: "c_1", Addr: "a", Cookie: true}
+	half := t0.Add(30 * time.Minute)
+	for n := range 20 {
+		s.Came(Visitor{Key: fmt.Sprint("c_", n), Addr: "a", Cookie: true}, half)
+		s.Add(v, "p", uint64(n), half)
+	}
+	s.Came(v, half.Add(-time.Second))
+	s.Add(v, "p", 1, half.Add(-time.Second))
+	if c := s.Look(v, "p", 99, half); c.People != 20 || c.Own != 21 {
+		t.Errorf("%+v", c)
 	}
 }

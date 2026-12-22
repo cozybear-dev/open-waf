@@ -176,11 +176,11 @@ func TestLimitThatHeldUpRegularsIsLearnedAnew(t *testing.T) {
 	}
 	busy()
 	s.step(time.Hour)
-	if m := s.max(); m != 0 && m != policy.NoLimit {
-		t.Fatalf("still %d\n%s", m, s.log())
+	if m := s.max(); m != counting.Paused*leastItems { // wide, but not open
+		t.Fatalf("now %d\n%s", m, s.log())
 	}
 	s.orderDays(2, 0, busy)
-	if m := s.max(); m != 0 && m != policy.NoLimit {
+	if m := s.max(); m != counting.Paused*leastItems {
 		t.Errorf("%d too soon", m)
 	}
 	s.orderDays(2, 0, busy)
@@ -294,7 +294,7 @@ func TestRoomIsHardToStretch(t *testing.T) {
 		t.Errorf("the limit went up to %d\n%s", l.Max, s.log())
 	}
 	for who, n := range l.Own {
-		if n > 1700 {
+		if n > maxRoom*leastItems*2 {
 			t.Errorf("%s has room for %d after six days", who, n)
 		}
 	}
@@ -323,5 +323,56 @@ func TestPageWithSoMuchThatItHasNoLimit(t *testing.T) {
 	}
 	if m := s.max(); m != leastItems {
 		t.Errorf("orders: %d", m)
+	}
+}
+
+// Openwaf was off when a limit was about to be learned anew. That is no choice
+// of the operator, and neither is a memory that got lost.
+func TestLimitsAfterARestartAtABadMoment(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, nil)
+	s.tuner.relearn(orders, s.pol.Current().Items[orders].Rev, s.now)
+	if err := s.tuner.publish(); err != nil {
+		t.Fatal(err)
+	}
+	s.tuner.save()
+	s.now = s.now.Add(4 * day)
+	s.clock.set(s.now)
+	s.restart()
+	s.orderDays(2, 60, nil)
+	if l := s.tuner.st.Items[orders]; l.Fixed || l.Max != leastItems {
+		t.Errorf("%+v\n%s", l, s.log())
+	}
+	os.WriteFile(s.tuner.statePath(), []byte("{broken"), 0o600)
+	s.restart()
+	if l := s.tuner.st.Items[orders]; l == nil || l.Fixed || l.Max != leastItems {
+		t.Errorf("with a damaged memory: %+v", l)
+	}
+}
+
+func TestLimitStaysAfterARollback(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, nil)
+	before := s.pol.Current().Version
+	more := func() {
+		for p := range 60 {
+			s.opens(p, 40)
+		}
+	}
+	s.orderDays(5, 60, more)
+	if s.max() <= leastItems {
+		t.Fatal("setup")
+	}
+	if err := s.tuner.Rollback(before); err != nil {
+		t.Fatal(err)
+	}
+	s.pol.Reload()
+	s.orderDays(12, 60, more)
+	if m := s.max(); m != leastItems {
+		t.Errorf("%d within two weeks\n%s", m, s.log())
+	}
+	s.orderDays(4, 60, more)
+	if m := s.max(); m == leastItems {
+		t.Error("never learned again")
 	}
 }

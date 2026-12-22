@@ -226,7 +226,7 @@ type call struct {
 	hasDecoy bool         // came with a cookie of the decoy's name
 	trusted  bool         // from a trusted source
 	opening  *opening     // what the visitor asks to see
-	signIn   *signIn      // an attempt to sign in that the app has yet to judge
+	signIns  []signIn     // attempts to sign in that the app has yet to judge
 	watched  bool         // would have been refused, and only passes because we are watching
 	values   []policy.Value
 	others   []policy.Place
@@ -273,6 +273,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.ev.Watched = c.watched
 		p.record(c, no.action, no.status)
 		if !c.watched {
+			if no.action == "limit" && c.id.Kind == "addr" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+				p.greet(w.Header(), r, c, false) // so that they can be told apart from now on
+			}
 			refuse(w, r, c, no)
 			return
 		}
@@ -545,7 +548,7 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 			pr.Out.Header.Del("Accept-Encoding")
 		}
 	}
-	if c != nil && c.signIn != nil && !c.signIn.basic {
+	if c != nil && slices.ContainsFunc(c.signIns, func(s signIn) bool { return !s.basic }) {
 		pr.Out.Header.Del("Accept-Encoding") // the page that comes back says how it went
 	}
 	if c != nil && (c.bait != "" || p.isRobots(pr.In)) {
@@ -600,7 +603,13 @@ func (p *Proxy) respond(res *http.Response) error {
 		p.tracker.Success(c.id, c.now)
 	}
 	p.signedIn(c, res)
-	p.opened(c, res)
+	if p.opened(c, res) {
+		if c.ev.Watched = p.cfg.Watching(); !c.ev.Watched {
+			p.holdUp(c, res)
+		}
+		p.record(c, "limit", http.StatusTooManyRequests)
+		return nil
+	}
 	if name := c.pol.DecoyCookie; name != "" && p.decoys.CookieEnabled() {
 		for _, ck := range res.Cookies() {
 			if ck.Name == name {
@@ -664,13 +673,16 @@ func (p *Proxy) introduce(c *call, res *http.Response) {
 		return
 	}
 	makePrivate(res.Header)
-	in := res.Request
-	secure := in.TLS != nil || in.Header.Get("X-Forwarded-Proto") == "https"
+	p.greet(res.Header, res.Request, c, kind == "text/html" && c.pol.DecoyCookie != "" && !c.hasDecoy && p.decoys.CookieEnabled())
+}
+
+// greet adds the cookies by which we know a visitor again.
+func (p *Proxy) greet(h http.Header, r *http.Request, c *call, bait bool) {
+	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	add := func(name, value string, hidden bool) {
 		ck := http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(cookieAge.Seconds()), HttpOnly: hidden, Secure: secure, SameSite: http.SameSiteLaxMode}
-		res.Header.Add("Set-Cookie", ck.String())
+		h.Add("Set-Cookie", ck.String())
 	}
-	bait := kind == "text/html" && c.pol.DecoyCookie != "" && !c.hasDecoy && p.decoys.CookieEnabled()
 	add(clients.CookieName, p.ids.Issue(c.now, bait), true)
 	if bait {
 		add(c.pol.DecoyCookie, decoy.CookieValue, false)

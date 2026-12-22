@@ -2,6 +2,8 @@ package decoy
 
 import (
 	"context"
+	"errors"
+	"net"
 	"slices"
 	"strings"
 )
@@ -37,20 +39,33 @@ type Resolver interface {
 // VerifyCrawler checks that an address has a name in one of the domains, and
 // that the name leads back to the address. Anyone can fake the first half.
 func VerifyCrawler(ctx context.Context, dns Resolver, ip string, domains []string) bool {
+	real, _ := AskCrawler(ctx, dns, ip, domains)
+	return real
+}
+
+// AskCrawler does the same, and also says whether DNS gave an answer at all.
+func AskCrawler(ctx context.Context, dns Resolver, ip string, domains []string) (real, sure bool) {
+	unsure := func(err error) bool {
+		var e *net.DNSError
+		return errors.As(err, &e) && !e.IsNotFound
+	}
 	names, err := dns.LookupAddr(ctx, ip)
 	if err != nil {
-		return false
+		return false, !unsure(err)
 	}
+	sure = true
 	for _, n := range names[:min(len(names), 3)] {
 		host := strings.ToLower(strings.TrimSuffix(n, "."))
 		if !slices.ContainsFunc(domains, func(d string) bool { return strings.HasSuffix(host, d) }) {
 			continue
 		}
-		if back, err := dns.LookupHost(ctx, n); err == nil && slices.Contains(back, ip) {
-			return true
+		back, err := dns.LookupHost(ctx, n)
+		if err == nil && slices.Contains(back, ip) {
+			return true, true
 		}
+		sure = sure && !unsure(err)
 	}
-	return false
+	return false, sure
 }
 
 // Robots that look at pages for an honest reason and say who they are. That

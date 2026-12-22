@@ -41,6 +41,7 @@ const (
 	Parallel = "signin:parallel" // too many at once from one visitor
 
 	Stuffing = "signin:stuffing" // trying one account after another
+	Hidden   = "signin:hidden"   // sent in a way that we can't read
 )
 
 // Try is one attempt to sign in.
@@ -48,9 +49,20 @@ type Try struct {
 	Who       string // the visitor if it is a regular, and otherwise the address
 	Addr, Net string
 	Regular   bool
-	Accounts  []uint64 // every field that may name it, so that none can hide it
-	Secret    uint64   // accounts and password together, so that a repeat can be told from a guess
+	Foreign   bool   // maybe sent by another website
+	Names     []Name // every field that may name the account
+	Password  uint64
 	Page      string
+
+	accounts []uint64 // those of the names that count
+	secret   uint64   // with the password, so that a repeat can be told from a guess
+}
+
+// Name is a field that may name the account.
+type Name struct {
+	Field string
+	Rank  int // how likely that is; 1 is the likeliest
+	Value uint64
 }
 
 // Outcome is what the app made of it.
@@ -69,6 +81,7 @@ type try struct {
 	secret   uint64
 	at       int64 // seconds
 	made     Outcome
+	first    int64 // when it worked for the first time
 }
 
 func (x *try) shares(accounts []uint64) bool {
@@ -83,9 +96,11 @@ type visitor struct {
 	failed int // since the time below, for a day
 	since  int64
 	member bool // has signed in
+	last   int64
 }
 
 type account struct {
+	passwords     []uint64 // that worked; an account has one
 	fails         window
 	goods         window
 	first, others bucket
@@ -100,9 +115,12 @@ type page struct {
 	seen                 int64
 	asks                 bool // for the password again, when it is wrong
 
-	// Someone has signed in here. Until then nobody is blamed for not getting
-	// in, since that may just be how this page answers.
+	// Someone has signed in here twice. Until then nobody is blamed for not
+	// getting in, since that may just be how this page answers, or it is for
+	// signing up.
 	known bool
+	used  map[string]int // fields that successful attempts had
+	wins  int            // how many those are
 
 	// The busiest ten minutes of each day, leaving out attacks.
 	day    int64
@@ -138,21 +156,33 @@ func (l *Logins) Ask(t Try, now time.Time) string {
 	defer l.mu.Unlock()
 	at := now.Unix()
 	v, p := l.visitor(t.Who, at), l.page(t.Page, at)
-	fails, underway, last, repeat, signedIn, tripped := 0, 0, int64(0), false, false, false
+	l.choose(&t, p)
+	if t.Foreign && v.stuffing(at) {
+		return Again // whoever it is can't be blocked for it
+	}
+	if t.Regular && l.visitor(t.regulars(), at).guesses(t.accounts, at) >= 2*manyFailures {
+		if at-l.visitor(t.regulars(), at).last < 60 {
+			return Again
+		}
+	}
+	fails, underway, last, repeat, signedIn := 0, 0, int64(0), false, false
+	var failed [][]uint64
 	for i := range v.tries {
 		x := &v.tries[i]
-		if x.secret == t.Secret {
+		if x.secret == t.secret {
 			repeat = true
 			if x.made == Worked {
 				return ""
 			}
 		}
 		recent := x.failed() && at-x.at < seconds(hour)
-		tripped = tripped || recent
+		if recent && !slices.ContainsFunc(failed, func(a []uint64) bool { return slices.Equal(a, x.accounts) }) {
+			failed = append(failed, x.accounts)
+		}
 		if x.made == Unknown && at-x.at < 120 {
 			underway++
 		}
-		if !x.shares(t.Accounts) && len(x.accounts)+len(t.Accounts) > 0 {
+		if !x.shares(t.accounts) && len(x.accounts)+len(t.accounts) > 0 {
 			continue
 		}
 		if x.made == Worked {
@@ -167,7 +197,7 @@ func (l *Logins) Ask(t Try, now time.Time) string {
 	if fails >= manyFailures && at-last < 60 {
 		return Again
 	}
-	if most := maxUnderway; !repeat && (underway >= most || (tripped && underway >= afterFail)) {
+	if !repeat && (underway >= maxUnderway || (len(failed) > 2 && underway >= afterFail)) {
 		return Parallel
 	}
 	if !t.Regular && !signedIn {
@@ -176,7 +206,7 @@ func (l *Logins) Ask(t Try, now time.Time) string {
 		}
 	}
 	if !repeat {
-		v.add(try{t.Accounts, t.Secret, at, Unknown})
+		v.add(try{t.accounts, t.secret, at, Unknown, 0})
 	}
 	return ""
 }
@@ -196,13 +226,13 @@ func (l *Logins) queue(t Try, v *visitor, p *page, now time.Time) string {
 	if at-net.since > seconds(day) {
 		net.failed = 0
 	}
-	for _, name := range t.Accounts {
+	for _, name := range t.accounts {
 		a := l.accounts[name]
 		if a == nil || !a.attacked(now) {
 			continue
 		}
 		perMinute, b := 1.0, &a.others
-		if net.failed < usedUpNet && clean(t.Accounts) {
+		if net.failed < usedUpNet && clean(t.accounts) {
 			perMinute, b = 6, &a.first
 		}
 		if !b.take(now, perMinute) {
@@ -230,6 +260,7 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 	defer l.mu.Unlock()
 	at := now.Unix()
 	v, p := l.visitor(t.Who, at), l.page(t.Page, at)
+	l.choose(&t, p)
 	switch how {
 	case SamePage:
 		if how = Unknown; p.asks { // so this is what it does when the password is right
@@ -237,11 +268,12 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 		}
 	case Asked:
 		p.asks = true
-		if how = Unknown; p.known {
-			how = Denied
-		}
+		how = Denied
 	}
-	i := slices.IndexFunc(v.tries, func(x try) bool { return x.secret == t.Secret })
+	if how == Denied && !p.known {
+		how = Unknown
+	}
+	i := slices.IndexFunc(v.tries, func(x try) bool { return x.secret == t.secret })
 	switch {
 	case how == Unknown:
 		if i >= 0 && v.tries[i].made == Unknown {
@@ -257,7 +289,7 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 	case i >= 0:
 		v.tries[i].made, v.tries[i].at = Denied, at
 	default:
-		v.add(try{t.Accounts, t.Secret, at, Denied})
+		v.add(try{t.accounts, t.secret, at, Denied, 0})
 	}
 	if t.Regular {
 		if v.member && len(p.shut) < 100 {
@@ -266,15 +298,22 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 			}
 			p.shut[t.Net] = at
 		}
+		// Old cookies are easy to keep a stock of, so all regulars at an address
+		// count together too.
+		all := l.visitor(t.regulars(), at)
+		all.add(try{t.accounts, t.secret, at, Denied, 0})
+		all.last = at
+		p.note(now)
+		return !p.broken(at, now) && (v.stuffing(at) || all.stuffing(at))
 	} else {
 		v.fail(at)
 		if t.Net != t.Who {
 			net := l.visitor(t.Net, at)
-			net.add(try{t.Accounts, t.Secret, at, Denied})
+			net.add(try{t.accounts, t.secret, at, Denied, 0})
 			net.fail(at)
 		}
 		p.fails.add(now, slot)
-		for _, name := range t.Accounts {
+		for _, name := range t.accounts {
 			l.account(name, at).fails.add(now, hour)
 		}
 	}
@@ -284,22 +323,52 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 
 func (l *Logins) worked(t Try, v *visitor, p *page, now time.Time) {
 	at := now.Unix()
-	p.known = true
+	// Signing up works once, and signing in again and again.
+	for i := range v.tries {
+		if x := &v.tries[i]; x.secret == t.secret && x.made == Worked && at-x.first >= 60 {
+			p.known = true
+		}
+	}
+	for _, name := range t.accounts {
+		if a := l.accounts[name]; a != nil && a.good > 0 && at-a.good >= 60 && slices.Contains(a.passwords, t.Password) {
+			p.known = true
+		}
+	}
 	if !v.worked(t, at) {
 		return // Basic authentication does this with every request
+	}
+	if p.wins++; p.used == nil {
+		p.used = map[string]int{}
+	}
+	for _, n := range t.Names {
+		if len(p.used) < 32 || p.used[n.Field] > 0 {
+			p.used[n.Field]++
+		}
+	}
+	if p.wins >= 1000 {
+		p.wins /= 2
+		for name := range p.used {
+			p.used[name] /= 2
+		}
 	}
 	if t.Who != t.Addr { // it speaks for the address too
 		l.visitor(t.Addr, at).worked(t, at)
 	}
+	if t.Regular {
+		l.visitor(t.regulars(), at).worked(t, at)
+	}
 	// An account counts once, or an attacker could make up for failures by
 	// signing in to one of their own over and over.
-	fresh := len(t.Accounts) == 0
-	for _, name := range t.Accounts {
+	fresh := len(t.accounts) == 0
+	for _, name := range t.accounts {
 		a := l.account(name, at)
 		a.goods.add(now, hour)
+		if len(a.passwords) < 3 && !slices.Contains(a.passwords, t.Password) {
+			a.passwords = append(a.passwords, t.Password)
+		}
 		fresh = fresh || at-a.good > seconds(slot)
 	}
-	for _, name := range t.Accounts {
+	for _, name := range t.accounts {
 		l.account(name, at).good = at
 	}
 	if fresh {
@@ -308,11 +377,54 @@ func (l *Logins) worked(t Try, v *visitor, p *page, now time.Time) {
 	}
 }
 
-// attacked reports whether strangers keep failing for an account. If many get in
-// as well, it isn't an account but something every visitor sends.
+// attacked reports whether strangers keep failing for an account. If several
+// passwords work, it isn't an account but something every visitor sends.
 func (a *account) attacked(now time.Time) bool {
 	n := a.fails.count(now, hour)
-	return n >= underAttack && n > 3*a.goods.count(now, hour)
+	return len(a.passwords) < 3 && n >= underAttack && n > 3*a.goods.count(now, hour)
+}
+
+// choose picks the fields that name the account: those that people who got in
+// sent as well, so that made-up ones can't hide the real one, and of those the
+// likeliest.
+func (l *Logins) choose(t *Try, p *page) {
+	names := t.Names
+	if p.wins > 0 {
+		var real []Name
+		for _, n := range names {
+			if 2*p.used[n.Field] >= p.wins {
+				real = append(real, n)
+			}
+		}
+		if len(real) > 0 {
+			names = real
+		}
+	}
+	t.accounts = nil
+	t.secret = t.Password
+	best := 99
+	for _, n := range names {
+		best = min(best, n.Rank)
+	}
+	for _, n := range names {
+		if n.Rank == best && len(t.accounts) < 4 {
+			t.accounts = append(t.accounts, n.Value)
+			t.secret = t.secret*1099511628211 + n.Value
+		}
+	}
+}
+
+// regulars is where all regulars at an address count together.
+func (t *Try) regulars() string { return "r|" + t.Addr }
+
+// guesses counts the passwords tried for an account in the last hour.
+func (v *visitor) guesses(accounts []uint64, at int64) (n int) {
+	for i := range v.tries {
+		if x := &v.tries[i]; x.failed() && at-x.at < seconds(hour) && x.shares(accounts) {
+			n++
+		}
+	}
+	return n
 }
 
 func (v *visitor) fail(at int64) {
@@ -353,20 +465,20 @@ func (v *visitor) add(x try) {
 func (v *visitor) worked(t Try, at int64) bool {
 	v.member = true
 	for i := range v.tries {
-		if x := &v.tries[i]; x.secret == t.Secret && x.made == Worked {
+		if x := &v.tries[i]; x.secret == t.secret && x.made == Worked {
 			recent := at-x.at <= seconds(slot)
 			x.at = at
 			return !recent
 		}
 	}
 	v.tries = slices.DeleteFunc(v.tries, func(x try) bool {
-		same := x.secret == t.Secret || x.shares(t.Accounts)
+		same := x.secret == t.secret || slices.Equal(x.accounts, t.accounts) // and not just one of them, or an account of one's own would help
 		if same && x.failed() {
 			v.failed = max(0, v.failed-1)
 		}
 		return same
 	})
-	v.add(try{t.Accounts, t.Secret, at, Worked})
+	v.add(try{t.accounts, t.secret, at, Worked, at})
 	return true
 }
 
@@ -449,11 +561,11 @@ func (l *Logins) page(name string, at int64) *page {
 	p := l.pages[name]
 	if p == nil {
 		if len(l.pages) >= maxPages {
-			evict(l.pages, func(p *page) int64 {
+			evict(l.pages, func(p *page) int64 { // where people sign in all the time matters most
 				if !p.known {
 					return p.seen - seconds(peakDays*day)
 				}
-				return p.seen
+				return p.seen + int64(p.wins)*seconds(hour)
 			})
 		}
 		p = &page{}
@@ -479,8 +591,19 @@ func evict[K comparable, V any](m map[K]V, worth func(V) int64) {
 }
 
 type saved struct {
-	Asks  bool  `json:"asks,omitempty"`
-	Peaks []int `json:"peaks,omitempty"`
+	Asks   bool     `json:"asks,omitempty"`
+	Peaks  []int    `json:"peaks,omitempty"`
+	Fields []string `json:"fields,omitempty"` // that name the account, perhaps
+}
+
+func (p *page) save() saved {
+	s := saved{Asks: p.asks, Peaks: slices.Clone(p.peaks)}
+	for _, name := range slices.Sorted(maps.Keys(p.used)) {
+		if 2*p.used[name] >= p.wins {
+			s.Fields = append(s.Fields, name)
+		}
+	}
+	return s
 }
 
 // Save writes down on which pages people sign in, and what is normal there. The
@@ -490,12 +613,14 @@ func (l *Logins) Save(path string) error {
 	keep := map[string]saved{}
 	for name, p := range l.pages {
 		if p.known {
-			keep[name] = saved{p.asks, slices.Clone(p.peaks)}
+			keep[name] = p.save()
 		}
 	}
 	l.mu.Unlock()
 	old, _ := load(path)
-	if maps.EqualFunc(keep, old, func(a, b saved) bool { return a.Asks == b.Asks && slices.Equal(a.Peaks, b.Peaks) }) {
+	if maps.EqualFunc(keep, old, func(a, b saved) bool {
+		return a.Asks == b.Asks && slices.Equal(a.Peaks, b.Peaks) && slices.Equal(a.Fields, b.Fields)
+	}) {
 		return nil
 	}
 	b, _ := json.Marshal(keep)
@@ -511,7 +636,10 @@ func (l *Logins) Load(path string) error {
 	defer l.mu.Unlock()
 	for name, x := range m {
 		if len(l.pages) < maxPages {
-			p := &page{known: true, asks: x.Asks, peaks: x.Peaks[max(0, len(x.Peaks)-peakDays):]}
+			p := &page{known: true, asks: x.Asks, peaks: x.Peaks[max(0, len(x.Peaks)-peakDays):], wins: 1, used: map[string]int{}}
+			for _, f := range x.Fields {
+				p.used[f] = 1
+			}
 			p.settle()
 			l.pages[name] = p
 		}
@@ -539,10 +667,10 @@ type window struct {
 
 func (w *window) roll(now time.Time, span time.Duration) {
 	at := now.UnixNano() / int64(span)
-	switch at - w.at {
-	case 0:
+	switch {
+	case at <= w.at: // a request that took long tells of an earlier time
 		return
-	case 1:
+	case at == w.at+1:
 		w.prev = w.cur
 	default:
 		w.prev = 0
@@ -555,6 +683,9 @@ func (w *window) add(now time.Time, span time.Duration) { w.roll(now, span); w.c
 func (w *window) count(now time.Time, span time.Duration) float64 {
 	w.roll(now, span)
 	gone := float64(now.UnixNano()%int64(span)) / float64(span)
+	if now.UnixNano()/int64(span) < w.at {
+		gone = 0
+	}
 	return float64(w.cur) + float64(w.prev)*(1-gone)
 }
 
@@ -568,9 +699,11 @@ func (b *bucket) take(now time.Time, perMinute float64) bool {
 	if b.at.IsZero() || now.Sub(b.at) > time.Hour {
 		b.left = perMinute
 	} else {
-		b.left = min(perMinute, b.left+now.Sub(b.at).Minutes()*perMinute)
+		b.left = min(perMinute, b.left+max(0, now.Sub(b.at).Minutes())*perMinute)
 	}
-	b.at = now
+	if now.After(b.at) {
+		b.at = now
+	}
 	if b.left < 1 {
 		return false
 	}
