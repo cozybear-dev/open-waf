@@ -1,0 +1,301 @@
+package limits
+
+import (
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 5, 4, 9, 0, 0, 0, time.UTC)
+
+type bench struct {
+	*Logins
+	now time.Time
+	n   int
+}
+
+func newBench() *bench { return &bench{Logins: NewLogins(), now: t0} }
+
+func (b *bench) wait(d time.Duration) { b.now = b.now.Add(d) }
+
+func code(s string) (h uint64) {
+	for _, c := range []byte(s) {
+		h = h*1099511628211 + uint64(c) + 1
+	}
+	return h
+}
+
+// signIn tries once, with a password that nobody used before unless one is given.
+func (b *bench) signIn(who, account string, works, regular bool, password ...string) (why string, stuffing bool) {
+	b.n++
+	secret := fmt.Sprint(account, password, b.n)
+	if len(password) > 0 {
+		secret = account + password[0]
+	}
+	t := Try{Who: who, Addr: who, Regular: regular, Account: code(account), Secret: code(secret), Page: "POST /login"}
+	if regular {
+		t.Who = "c_" + account
+	}
+	if why = b.Ask(t, b.now); why != "" {
+		return why, false
+	}
+	how := Failed
+	if works {
+		how = Worked
+	}
+	return "", b.Done(t, how, b.now)
+}
+
+func TestStuffingFromOneAddress(t *testing.T) {
+	b, caught := newBench(), 0
+	for n := range 12 {
+		if _, s := b.signIn("a", fmt.Sprint("victim", n), false, false); s {
+			caught++
+		}
+		b.wait(20 * time.Second)
+	}
+	if caught != 8 { // from the fifth account on
+		t.Errorf("charged %d times", caught)
+	}
+	// Signing in to an account of one's own doesn't help.
+	b, caught = newBench(), 0
+	for n := range 30 {
+		b.signIn("a", "mine", true, false, "secret")
+		if _, s := b.signIn("a", fmt.Sprint("victim", n), false, false); s {
+			caught++
+		}
+	}
+	if caught < 20 { // and by then the page is guarded too
+		t.Errorf("charged %d times when mixed with successes", caught)
+	}
+}
+
+func TestOfficeOnMondayMorning(t *testing.T) {
+	b := newBench()
+	for n := range 400 { // one address; one in five mistypes, some twice
+		who := fmt.Sprint("person", n)
+		for range map[bool]int{true: 1 + n%2, false: 0}[n%5 == 0] {
+			if why, s := b.signIn("office", who, false, false); why != "" || s {
+				t.Fatalf("%d: %q %t", n, why, s)
+			}
+		}
+		if why, s := b.signIn("office", who, true, false); why != "" || s {
+			t.Fatalf("%d: %q %t", n, why, s)
+		}
+		b.wait(3 * time.Second)
+	}
+}
+
+func TestForgottenPassword(t *testing.T) {
+	for _, regular := range []bool{true, false} {
+		b := newBench()
+		for n := range 10 {
+			if why, _ := b.signIn("a", "ann", false, regular); why != "" {
+				t.Fatalf("try %d: %s", n, why)
+			}
+			b.wait(10 * time.Second)
+		}
+		if why, _ := b.signIn("a", "ann", true, regular); why != Again {
+			t.Errorf("guessing goes on: %q", why)
+		}
+		if why, _ := b.signIn("a", "bob", true, regular); why != "" {
+			t.Errorf("someone else there: %q", why)
+		}
+		b.wait(time.Minute)
+		if why, _ := b.signIn("a", "ann", true, regular); why != "" {
+			t.Errorf("after waiting: %q", why)
+		}
+		if why, _ := b.signIn("a", "ann", true, regular); why != "" {
+			t.Errorf("once signed in: %q", why)
+		}
+	}
+}
+
+// A program with an old password isn't guessing.
+func TestSamePasswordAgain(t *testing.T) {
+	b := newBench()
+	for n := range 500 {
+		for i := range 8 {
+			if why, s := b.signIn("a", fmt.Sprint("program", i), false, false, "old"); why != "" || s && n > 0 {
+				t.Fatalf("%d: %q %t", n, why, s)
+			}
+		}
+		b.wait(time.Second)
+	}
+	if b.pages["POST /login"].guarded(b.now) {
+		t.Error("the page is guarded")
+	}
+}
+
+func TestOneAccountFromEverywhere(t *testing.T) {
+	b := newBench()
+	b.signIn("home", "ann", true, true)
+	b.signIn("phone", "ann", true, false)
+	through := 0
+	for n := range 600 { // ten a second, each from another address
+		if why, _ := b.signIn(fmt.Sprint("bot", n), "ann", false, false); why == "" {
+			through++
+		}
+		b.wait(time.Second)
+	}
+	if through > underAttack+11 {
+		t.Errorf("%d tries got through in ten minutes", through)
+	}
+	for _, x := range []struct {
+		who     string
+		regular bool
+	}{{"home", true}, {"phone", false}} { // she has been there before
+		if why, _ := b.signIn(x.who, "ann", true, x.regular); why != "" {
+			t.Errorf("%s: %s", x.who, why)
+		}
+	}
+	if why, _ := b.signIn("new", "bob", true, false); why != "" && why != Crowded {
+		t.Errorf("other accounts: %q", why)
+	}
+}
+
+// crowd signs people in the way they do on an ordinary day.
+func (b *bench) crowd(t *testing.T, day, perTen int, d time.Duration) (refused int) {
+	for n := range int(d/slot) * perTen {
+		who := fmt.Sprintf("p%d-%d", day, n)
+		if n%6 == 0 {
+			if why, _ := b.signIn(who, who, false, false); why != "" {
+				refused++
+			}
+		}
+		if why, _ := b.signIn(who, who, true, n%2 == 0); why != "" {
+			refused++
+		}
+		b.wait(slot / time.Duration(perTen))
+	}
+	return
+}
+
+func TestBotnet(t *testing.T) {
+	b := newBench()
+	for day := range 5 {
+		if n := b.crowd(t, day, 40, 3*time.Hour); n > 0 {
+			t.Fatalf("%d refused on an ordinary day", n)
+		}
+		b.wait(21 * time.Hour)
+	}
+	normal := b.pages["POST /login"].normal
+	if normal < 25 || normal > 55 { // the regulars' failures don't count, their successes do
+		t.Fatalf("normal is %d", normal)
+	}
+	// A thousand addresses, two accounts each per hour, so none stands out.
+	through, regulars, newcomers := 0, 0, 0
+	const minutes = 120
+	for m := range minutes {
+		for s := range 60 {
+			for i := range 5 {
+				n := (m*60+s)*5 + i
+				if why, _ := b.signIn(fmt.Sprint("bot", n%1000), fmt.Sprint("victim", n), false, false); why == "" && m >= 20 {
+					through++
+				}
+			}
+			if s%15 == 0 {
+				if why, _ := b.signIn("home", fmt.Sprint("regular", m, s), true, true); why != "" {
+					regulars++
+				}
+				if why, _ := b.signIn(fmt.Sprint("new", m, s), fmt.Sprint("newcomer", m, s), true, false); why != "" && m >= 20 {
+					newcomers++
+				}
+			}
+			b.wait(time.Second)
+		}
+	}
+	if perTen := through / ((minutes - 20) / 10); perTen > 2*normal+2 {
+		t.Errorf("%d tries per ten minutes got through, normal is %d", perTen, normal)
+	}
+	if regulars > 0 || newcomers > 0 {
+		t.Errorf("%d regulars and %d newcomers had to wait", regulars, newcomers)
+	}
+	b.wait(25 * time.Minute)
+	if b.pages["POST /login"].guarded(b.now) {
+		t.Error("still guarded long after the attack")
+	}
+	if got := b.pages["POST /login"].normal; got != normal {
+		t.Errorf("the attack changed what is normal from %d to %d", normal, got)
+	}
+}
+
+func TestBusyDayIsNoAttack(t *testing.T) {
+	b := newBench()
+	for day := range 4 {
+		b.crowd(t, day, 10, time.Hour)
+		b.wait(23 * time.Hour)
+	}
+	if n := b.crowd(t, 9, 600, time.Hour); n > 0 { // sixty times as busy
+		t.Errorf("%d refused", n)
+	}
+}
+
+func TestSignInIsBroken(t *testing.T) {
+	b := newBench()
+	b.crowd(t, 0, 20, time.Hour)
+	b.wait(30 * time.Minute)
+	for n := range 300 { // nobody gets in, whoever they are
+		b.signIn("home", fmt.Sprint("regular", n), false, true)
+		if why, s := b.signIn("office", fmt.Sprint("person", n), false, false); why != "" || s && n > 5 {
+			t.Fatalf("%d: %q %t", n, why, s)
+		}
+		b.wait(time.Second)
+	}
+}
+
+func TestAtTheSameTime(t *testing.T) {
+	b, through := newBench(), 0
+	for n := range 200 {
+		if b.Ask(Try{Who: "a", Addr: "a", Account: uint64(n + 1), Secret: uint64(n + 1), Page: "p"}, b.now) == "" {
+			through++
+		}
+	}
+	if through != maxUnderway {
+		t.Errorf("%d under way at once", through)
+	}
+	same := Try{Who: "b", Addr: "b", Account: 7, Secret: 7, Page: "p"}
+	for range 200 { // a program that has the right password
+		if why := b.Ask(same, b.now); why != "" {
+			t.Fatal(why)
+		}
+	}
+	for n := range 10 {
+		b.Done(Try{Who: "a", Addr: "a", Account: uint64(n + 1), Secret: uint64(n + 1), Page: "p"}, Unknown, b.now)
+	}
+	if why := b.Ask(Try{Who: "a", Addr: "a", Account: 99, Secret: 99, Page: "p"}, b.now); why != "" {
+		t.Error("answers we can't read count as failures:", why)
+	}
+}
+
+func TestNormalSurvivesARestart(t *testing.T) {
+	b, path := newBench(), filepath.Join(t.TempDir(), "logins.json")
+	for day := range 5 {
+		b.crowd(t, day, 40, time.Hour)
+		b.wait(23 * time.Hour)
+	}
+	if err := b.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	l := NewLogins()
+	if err := l.Load(path); err != nil || l.pages["POST /login"] == nil || l.pages["POST /login"].normal != b.pages["POST /login"].normal {
+		t.Errorf("%v %+v", err, l.pages["POST /login"])
+	}
+	if err := NewLogins().Load(filepath.Join(t.TempDir(), "none")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestMemoryIsBounded(t *testing.T) {
+	b := newBench()
+	for n := range 200_000 {
+		tr := Try{Who: fmt.Sprint("a", n), Addr: fmt.Sprint("a", n), Account: uint64(n + 1), Secret: uint64(n + 1), Page: fmt.Sprint("p", n%5000)}
+		if b.Ask(tr, b.now) == "" {
+			b.Done(tr, Failed, b.now)
+		}
+	}
+	if len(b.visitors) > maxVisitors || len(b.accounts) > maxAccounts || len(b.pages) > maxPages {
+		t.Errorf("%d visitors, %d accounts, %d pages", len(b.visitors), len(b.accounts), len(b.pages))
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"openwaf/internal/config"
 	"openwaf/internal/control"
 	"openwaf/internal/events"
+	"openwaf/internal/limits"
 	"openwaf/internal/policy"
 	"openwaf/internal/proxy"
 )
@@ -152,7 +153,7 @@ func check(_ context.Context, cfg *config.Config, _ []string, out, _ io.Writer) 
 var actions = map[string]string{
 	"pass": "let through", "block": "refused, client is blocked", "strict": "refused, looked wrong from a client under suspicion",
 	"slow": "refused, too many requests from a client under suspicion", "decoy": "opened bait, so the client is now under suspicion or blocked", "timeout": "refused, the upload stalled",
-	"baseline": "refused, unlike normal use of this app", "busy": "refused for now, too many uploads at once", "error": "not answered, an error occurred",
+	"limit": "asked to wait", "baseline": "refused, unlike normal use of this app", "busy": "refused for now, too many uploads at once", "error": "not answered, an error occurred",
 }
 
 func describe(reason string) string {
@@ -169,6 +170,16 @@ func describe(reason string) string {
 		return "changed the bait cookie"
 	case reason == "decoy-secret":
 		return "used a made-up password from a bait file"
+	case reason == limits.Again:
+		return "failed to sign in to the same account 10 times within an hour, so it's one try a minute now"
+	case reason == limits.Account:
+		return "tried to sign in to an account that strangers keep failing for, so they share one try a minute"
+	case reason == limits.Crowded:
+		return "tried to sign in while far more sign-ins fail than normal, so strangers have to take turns"
+	case reason == limits.Parallel:
+		return "sent more than 10 sign-ins at the same time"
+	case reason == limits.Stuffing:
+		return "failed to sign in to one account after another"
 	case reason == "second-opinion":
 		return "sent something unusual for that field, which the attack rules recognised"
 	case reason == "too-unusual":

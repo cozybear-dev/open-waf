@@ -117,3 +117,32 @@ func TestOwnBait(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginFailure(t *testing.T) {
+	c := Default()
+	c.Upstream = "http://app"
+	for _, bad := range []string{"200", "status=ok", "status=99", "redirect=login", "status=200, redirect=/x"} {
+		c.LoginFailure = bad
+		if c.Validate() == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	c.LoginFailure = "status=302 redirect=/login"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		status int
+		path   string
+		want   bool
+	}{{302, "/login", true}, {302, "/home", false}, {200, "", false}} {
+		if failed, known := c.LoginFailed(x.status, x.path); failed != x.want || !known {
+			t.Errorf("%+v: %t %t", x, failed, known)
+		}
+	}
+	c.LoginFailure = ""
+	c.Validate()
+	if _, known := c.LoginFailed(200, ""); known {
+		t.Error("knows without being told")
+	}
+}

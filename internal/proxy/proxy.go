@@ -31,6 +31,7 @@ import (
 	"openwaf/internal/decoy"
 	"openwaf/internal/events"
 	"openwaf/internal/features"
+	"openwaf/internal/limits"
 	"openwaf/internal/policy"
 	"openwaf/internal/request"
 )
@@ -56,6 +57,7 @@ type Proxy struct {
 	tracker  *clients.Tracker
 	features *features.Extractor
 	traps    *decoy.Traps
+	logins   *limits.Logins
 	policy   *policy.Store
 	decoys   *decoy.Set
 	breaker  *breaker.Breaker
@@ -99,6 +101,7 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		cfg: cfg, now: now,
 		ids:       clients.NewIdentifier(keys.Cookie, cfg.ProxyPrefixes(), cfg.IdentityHeader),
 		tracker:   clients.NewTracker(maxClients),
+		logins:    limits.NewLogins(),
 		features:  features.New(keys.Hash),
 		traps:     decoy.NewTraps(keys.Traps),
 		aside:     make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2)), // leave cores free for forwarding
@@ -115,6 +118,9 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 	}
 	if err := p.tracker.Load(p.statePath()); err != nil {
 		slog.Error("client history is unreadable, starting without it", "error", err)
+	}
+	if err := p.logins.Load(p.loginsPath()); err != nil {
+		slog.Error("what is normal for sign-ins is unreadable, starting without it", "error", err)
 	}
 	if err := p.watched(); err != nil {
 		return nil, err
@@ -196,6 +202,7 @@ func (noRules) Judge(values []string, _ func(int) bool) []backstop.Result {
 }
 
 func (p *Proxy) statePath() string     { return filepath.Join(p.cfg.DataDir, "clients.json") }
+func (p *Proxy) loginsPath() string    { return filepath.Join(p.cfg.DataDir, "logins.json") }
 func (p *Proxy) cookieOffPath() string { return filepath.Join(p.cfg.DataDir, "decoy-cookie-off") }
 func (p *Proxy) policyPath() string    { return filepath.Join(p.cfg.DataDir, "policy", "current.json") }
 
@@ -213,6 +220,7 @@ type call struct {
 	trap     string       // the planted link followed
 	hasDecoy bool         // came with a cookie of the decoy's name
 	trusted  bool         // from a trusted source
+	signIn   *signIn      // an attempt to sign in that the app has yet to judge
 	watched  bool         // would have been refused, and only passes because we are watching
 	values   []policy.Value
 	others   []policy.Place
@@ -240,6 +248,7 @@ type refusal struct {
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := &call{now: p.now(), began: time.Now()}
 	defer p.release(c)
+	defer p.judged(c, limits.Unknown) // unless the app's answer has said more
 	body := pace(w, r, p.bodyIdle)
 	no, err := p.safely(c, r)
 	body.lift()
@@ -352,6 +361,9 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 		return no
 	}
 	if no := p.secondOpinion(c, r, in); no != nil {
+		return no
+	}
+	if no := p.maySignIn(c, r, in); no != nil {
 		return no
 	}
 	if p.runAside(c, r, in, d.Stage, true) {
@@ -524,6 +536,9 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 			pr.Out.Header.Del("Accept-Encoding")
 		}
 	}
+	if c != nil && c.signIn != nil {
+		pr.Out.Header.Del("Accept-Encoding") // the page that comes back says how it went
+	}
 	if c != nil && (c.bait != "" || p.isRobots(pr.In)) {
 		// The answer will be compared, so it has to come plain and whole.
 		for _, h := range []string{"Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range"} {
@@ -579,6 +594,7 @@ func (p *Proxy) respond(res *http.Response) error {
 	} else if res.StatusCode < 400 && c.id.Key != "" {
 		p.tracker.Success(c.id, c.now)
 	}
+	p.signedIn(c, res)
 	if name := c.pol.DecoyCookie; name != "" && p.decoys.CookieEnabled() {
 		for _, ck := range res.Cookies() {
 			if ck.Name == name {
@@ -774,12 +790,16 @@ func (p *Proxy) Stage(addr string) int {
 func (p *Proxy) Sync() error {
 	p.settle()
 	p.events.Sync()
-	return p.tracker.Save(p.statePath(), p.now())
+	return p.save()
+}
+
+func (p *Proxy) save() error {
+	return errors.Join(p.tracker.Save(p.statePath(), p.now()), p.logins.Save(p.loginsPath()))
 }
 
 func (p *Proxy) Close() error {
 	p.settle()
-	return errors.Join(p.tracker.Save(p.statePath(), p.now()), p.events.Close())
+	return errors.Join(p.save(), p.events.Close())
 }
 
 // Run does the background work until ctx ends.
@@ -813,7 +833,7 @@ func (p *Proxy) Run(ctx context.Context) {
 				}
 			}
 		case <-minute.C:
-			if err := p.tracker.Save(p.statePath(), p.now()); err != nil {
+			if err := p.save(); err != nil {
 				slog.Error("could not save client state", "error", err)
 			}
 			if n := p.events.Dropped(); n > dropped {

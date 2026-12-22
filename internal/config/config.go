@@ -32,6 +32,7 @@ type Config struct {
 	OpenAPI         string      `yaml:"openapi"`
 	IdentityHeader  string      `yaml:"identity_header"`
 	LoginFailure    string      `yaml:"login_failure"`
+	Limits          bool        `yaml:"limits"`
 	OnError         string      `yaml:"on_error"`
 	MaxInspectBytes int64       `yaml:"max_inspect_bytes"`
 	EventsMaxMB     int64       `yaml:"events_max_mb"`
@@ -42,6 +43,7 @@ type Config struct {
 	Webhook         string      `yaml:"webhook"`
 
 	upstream *url.URL
+	failure  loginFailure
 	proxies  []netip.Prefix
 	sources  []netip.Prefix
 	secrets  []headerSecret
@@ -77,6 +79,7 @@ func Default() *Config {
 		EventsMaxMB:     2048,
 		Backstop:        Backstop{Mode: "shadow"},
 		Honeytokens:     Honeytokens{InjectHTML: true, FakeSecrets: true, Cookie: true},
+		Limits:          true,
 		Analyst:         true,
 	}
 }
@@ -121,6 +124,9 @@ func (c *Config) Validate() error {
 		if !reBait.MatchString(at) || path.Clean(at) == "/" {
 			return fmt.Errorf("honeytokens.paths: %q must be a path that your app doesn't have, such as /old-admin", at)
 		}
+	}
+	if err := c.failure.parse(c.LoginFailure); err != nil {
+		return err
 	}
 	if c.OnError != "open" && c.OnError != "closed" {
 		return fmt.Errorf("on_error: %q must be open or closed", c.OnError)

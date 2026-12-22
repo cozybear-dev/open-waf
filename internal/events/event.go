@@ -22,7 +22,7 @@ type Event struct {
 	Trusted bool      `json:"tr,omitempty"`    // from a trusted source
 	Stage   int       `json:"stage,omitempty"` // when the request came in
 	After   int       `json:"after,omitempty"` // and once it was judged
-	Action  string    `json:"action"`          // pass, slow, strict, block, decoy or error
+	Action  string    `json:"action"`          // pass, slow, strict, baseline, limit, block, decoy, error and a few more
 	Reasons []string  `json:"reasons,omitempty"`
 	Method  string    `json:"method"`
 	Route   string    `json:"route"`
@@ -45,7 +45,7 @@ type Event struct {
 // would have been if openwaf weren't only watching.
 func (e *Event) Refused() bool {
 	switch e.Action {
-	case "block", "slow", "baseline", "strict":
+	case "block", "slow", "baseline", "strict", "limit":
 		return true
 	}
 	return false
