@@ -6,6 +6,6 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ "${OPENWAF_LOCAL_GO:-}" == 1 ]]; then cd "$root"; export GOFLAGS="${GOFLAGS:--tags=no_fs_access}"; exec go "$@"; fi
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/openwaf-go"
 mkdir -p "$cache/mod" "$cache/build"
-exec docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e OPENWAF_LOAD -e OPENWAF_SAMPLE \
+exec docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e OPENWAF_LOAD -e OPENWAF_SAMPLE -e OPENWAF_SEEDS \
   -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build -e GOFLAGS="${GOFLAGS:--tags=no_fs_access}" \
   -v "$cache:/cache" -v "$root:/src" -w /src golang:1.26-bookworm go "$@"

@@ -25,6 +25,7 @@ type town struct {
 	t        *testing.T
 	regulars []*Visitor
 	slot     int
+	seed     uint64
 	mu       sync.Mutex
 	codes    map[int]int
 	extra    func(v *Visitor, rng *rand.Rand) []int // on top of ordinary shopping
@@ -61,7 +62,7 @@ func (c *town) live(days float64) {
 	for range int(days * 4) {
 		c.slot++
 		Crowd(len(c.regulars)+20, func(i int) {
-			rng := rand.New(rand.NewPCG(uint64(i), uint64(c.slot)))
+			rng := rand.New(rand.NewPCG(uint64(i)|c.seed<<32, uint64(c.slot)))
 			if i < len(c.regulars) {
 				c.count(c.regulars[i].Shopping(rng))
 				if c.extra != nil {

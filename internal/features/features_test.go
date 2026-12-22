@@ -85,3 +85,25 @@ func TestHash(t *testing.T) {
 		t.Fatalf("value leaked: %s", out)
 	}
 }
+
+// Some sites encode names twice. What that hides counts, not that it is done.
+func TestDoubleEncodingIsJudgedByWhatItHides(t *testing.T) {
+	for v, want := range map[string]Classes{
+		"Family%20Meal.jpg": Upper | Lower | Dot | Space,
+		"a%2Cb%21":          Lower | Sentence,
+		"caf%C3%A9":         Lower | Letter,
+		"%E6%9D%8E":         Letter,
+	} {
+		if _, c, risky := Classify(v); risky || c != want {
+			t.Errorf("%q: risky %t, groups %b, want %b", v, risky, c, want)
+		}
+	}
+	for _, v := range []string{
+		"%27", "%22", "%3Cscript%3E", "%2e%2e%2f", "%2F", "%5c", "%00", "%0a", "%73elect", "%3D", "%2520", "%2527",
+		"%c0%af", "%C3", "%C3x", "%ed%a0%80", "%EF%BC%9Cscript", "%E2%80%AE", "50%", "50% off", "%", "%2", "%zz", "%u0027", "a%20b%27",
+	} {
+		if _, c, risky := Classify(v); !risky || c&Percent == 0 {
+			t.Errorf("%q passes as harmless", v)
+		}
+	}
+}

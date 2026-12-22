@@ -20,16 +20,29 @@ type World struct {
 	Config *config.Config
 	Proxy  *proxy.Proxy
 	Tuner  *tuner.Tuner
-	app    *httptest.Server
+	app    *httptest.Server // if it is ours
 
 	mu  sync.Mutex
 	now time.Time
 }
 
+// NewWorld is a world with the small shop in it.
 func NewWorld(dataDir string, tweak func(*config.Config)) (*World, error) {
-	w := &World{now: time.Date(2026, 1, 5, 8, 0, 0, 0, time.UTC), app: httptest.NewServer(Shop())}
+	app := httptest.NewServer(Shop())
+	w, err := NewWorldFor(app.URL, dataDir, tweak)
+	if err != nil {
+		app.Close()
+		return nil, err
+	}
+	w.app = app
+	return w, nil
+}
+
+// NewWorldFor puts the proxy in front of any app.
+func NewWorldFor(upstream, dataDir string, tweak func(*config.Config)) (*World, error) {
+	w := &World{now: time.Date(2026, 1, 5, 8, 0, 0, 0, time.UTC)}
 	w.Config = config.Default()
-	w.Config.Upstream, w.Config.DataDir = w.app.URL, dataDir
+	w.Config.Upstream, w.Config.DataDir = upstream, dataDir
 	if tweak != nil {
 		tweak(w.Config)
 	}
@@ -83,7 +96,12 @@ func Crowd(n int, fn func(i int)) {
 	wg.Wait()
 }
 
-func (w *World) Close() { w.Proxy.Close(); w.app.Close() }
+func (w *World) Close() {
+	w.Proxy.Close()
+	if w.app != nil {
+		w.app.Close()
+	}
+}
 
 func (w *World) Now() time.Time          { w.mu.Lock(); defer w.mu.Unlock(); return w.now }
 func (w *World) Advance(d time.Duration) { w.mu.Lock(); w.now = w.now.Add(d); w.mu.Unlock() }

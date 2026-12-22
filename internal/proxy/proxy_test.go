@@ -595,7 +595,7 @@ func TestInternalError(t *testing.T) {
 	}
 }
 
-// held is a checker that answers only when told to.
+// held is a Checker that answers only when told to.
 type held struct{ release chan struct{} }
 
 func (h held) Check(*http.Request, *request.Parsed, string, func(int) bool) backstop.Result {
@@ -739,7 +739,7 @@ func TestPolicyFileIsPickedUp(t *testing.T) {
 	}
 }
 
-func benchInspect(b *testing.B, c checker) {
+func benchInspect(b *testing.B, c Checker) {
 	p, _ := setup(b, shop)
 	if c != nil {
 		p.backstop = c

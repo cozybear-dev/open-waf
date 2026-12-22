@@ -1,0 +1,74 @@
+# The apps and tools that openwaf is tried on. Start it through scripts/lab.
+# Nothing here is reachable from outside, or can reach the outside.
+name: openwaf-lab
+
+# Data is kept in memory: it is thrown away anyway, and that spares the disk.
+x-limits: &limits
+  networks: [lab]
+  restart: "no"
+  mem_limit: 768m
+  cpus: 2
+  cpu_shares: 64 # anything else on this machine goes first
+
+services:
+  db:
+    <<: *limits
+    image: mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
+    environment: { MARIADB_ROOT_PASSWORD: lab }
+    tmpfs: [/var/lib/mysql]
+    volumes: ["./apps/databases.sql:/docker-entrypoint-initdb.d/databases.sql:ro"]
+    healthcheck: { test: [CMD, healthcheck.sh, --connect, --innodb_initialized], interval: 2s, retries: 60 }
+
+  wordpress:
+    <<: *limits
+    image: wordpress:6-php8.4-apache@sha256:92c49bfd9aa52aa28108a04712eaa8938f8aacd267ff744d42b486d7fc85769f
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: lab
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_CONFIG_EXTRA: "define('WP_HTTP_BLOCK_EXTERNAL', true); define('DISABLE_WP_CRON', true); define('AUTOMATIC_UPDATER_DISABLED', true);"
+    volumes: ["./apps/wordpress.php:/var/www/html/wp-content/mu-plugins/lab.php:ro"]
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck: { test: [CMD, curl, -fsS, -o, /dev/null, "http://localhost/wp-admin/install.php"], interval: 2s, retries: 60 }
+
+  mediawiki:
+    <<: *limits
+    image: mediawiki:1.45@sha256:6b279a7ae54bb48b00224ba33b8251db1069a89a74940645b36b8a13e62c2947
+    entrypoint: ["bash", "/lab/mediawiki.sh"]
+    tmpfs: [/var/www/data]
+    volumes: ["./apps:/lab:ro"]
+    healthcheck: { test: [CMD, curl, -fsS, -o, /dev/null, "http://localhost/index.php?title=Main_Page"], interval: 2s, retries: 60 }
+
+  gitea:
+    <<: *limits
+    image: gitea/gitea:1.25@sha256:f846d26a4fc389c5806a580a765e00bfdd1fd181e6f2060da98ea2669d914472
+    environment:
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__security__SECRET_KEY: only-for-the-lab
+      GITEA__security__PASSWORD_HASH_ALGO: pbkdf2$$1$$50
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__ROOT_URL: http://git.example/
+      GITEA__server__OFFLINE_MODE: "true"
+      GITEA__log__LEVEL: Error
+      GITEA__cron_0x2E_update_checker__ENABLED: "false"
+    tmpfs: [/data]
+    healthcheck: { test: [CMD, curl, -fsS, -o, /dev/null, "http://localhost:3000/api/healthz"], interval: 2s, retries: 60 }
+
+  juice-shop:
+    <<: *limits
+    image: bkimminich/juice-shop@sha256:c8288fd89be5f223479806211603c3de10c62fc650bba101772f2aef5abeef0d
+    entrypoint: ["/nodejs/bin/node", "/lab/juice-shop.js"]
+    volumes: ["./apps:/lab:ro"]
+    tmpfs: [/mem]
+    healthcheck: { test: [CMD, /nodejs/bin/node, -e, "fetch('http://localhost:3000/rest/admin/application-version').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 3s, retries: 60 }
+
+  dvwa:
+    <<: *limits
+    image: ghcr.io/digininja/dvwa@sha256:563ed76f172b2199824bf02a091c22187f9b3771ad022a887979e0bf34ed9d1d
+    environment: { DB_SERVER: db, DB_USER: dvwa, DB_PASSWORD: lab, DB_DATABASE: dvwa, DEFAULT_SECURITY_LEVEL: low }
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck: { test: [CMD, curl, -fsS, -o, /dev/null, "http://localhost/login.php"], interval: 2s, retries: 60 }
+
+networks:
+  lab: { internal: true }

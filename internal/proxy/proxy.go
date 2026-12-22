@@ -43,7 +43,8 @@ const (
 	releaseTime   = 48 * time.Hour // how long a new version of the app gets to settle in; learning takes over a day
 )
 
-type checker interface {
+// Checker judges a request by known attacks.
+type Checker interface {
 	Check(r *http.Request, in *request.Parsed, addr string, skip func(rule int) bool) backstop.Result
 }
 
@@ -56,7 +57,7 @@ type Proxy struct {
 	policy   *policy.Store
 	decoys   *decoy.Set
 	breaker  *breaker.Breaker
-	backstop checker
+	backstop Checker
 	events   *events.Writer
 	forward  *httputil.ReverseProxy
 
@@ -153,6 +154,10 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 
 // BreakerPath is where the proxy tells the tuner about paused rules.
 func BreakerPath(cfg *config.Config) string { return filepath.Join(cfg.DataDir, "breaker.json") }
+
+// WrapRules puts something around the attack rules. The test lab uses it to
+// remember their verdicts, since it sends the same requests many times.
+func (p *Proxy) WrapRules(wrap func(Checker) Checker) { p.backstop = wrap(p.backstop) }
 
 // noRules stands in for the backstop when it is switched off.
 type noRules struct{}

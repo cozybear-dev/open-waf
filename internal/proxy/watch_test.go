@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,31 +71,28 @@ func TestWatchModeRefusesNobody(t *testing.T) {
 
 func TestWatchModeLogsWhatProtectModeWouldDo(t *testing.T) {
 	t.Parallel()
-	var logs [2][]events.Event
+	var logs [2][]string
 	for i, tweak := range []func(*config.Config){func(*config.Config) {}, watching} {
 		p, _ := setup(t, shop, quiet, tweak)
 		enforce(t, p, policy.Block, 1)
 		misbehave(p, "text=hi")
-		logs[i] = logged(t, p)
-	}
-	if len(logs[0]) != len(logs[1]) || len(logs[0]) == 0 {
-		t.Fatalf("%d and %d events", len(logs[0]), len(logs[1]))
-	}
-	refused := 0
-	for i, e := range logs[0] {
-		w := logs[1][i]
-		if e.Action != w.Action || e.Status != w.Status || e.Stage != w.Stage || e.After != w.After || len(e.Mis) != len(w.Mis) || len(e.Fields) != len(w.Fields) {
-			t.Errorf("event %d: %+v, watching %+v", i, e, w)
+		refused := 0
+		for _, e := range logged(t, p) {
+			if e.Refused() {
+				refused++
+			}
+			if e.Watched != (e.Refused() && i == 1) {
+				t.Errorf("%s %s (%s) is marked %t", e.Method, e.Route, e.Action, e.Watched)
+			}
+			logs[i] = append(logs[i], fmt.Sprint(e.Method, e.Route, e.Action, e.Status, e.Stage, e.After, e.Reasons, len(e.Mis), len(e.Fields)))
 		}
-		if e.Refused() {
-			refused++
+		if refused < 10 {
+			t.Errorf("only %d refusals to compare", refused)
 		}
-		if w.Watched != w.Refused() || e.Watched {
-			t.Errorf("event %d (%s): marked %t, and %t in protect mode", i, w.Action, w.Watched, e.Watched)
-		}
+		slices.Sort(logs[i]) // they are written in any order
 	}
-	if refused < 10 {
-		t.Errorf("only %d refusals to compare", refused)
+	if !slices.Equal(logs[0], logs[1]) {
+		t.Errorf("protecting: %q\nwatching: %q", logs[0], logs[1])
 	}
 }
 

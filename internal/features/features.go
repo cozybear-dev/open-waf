@@ -143,8 +143,62 @@ func RiskyByte(b byte) bool {
 	return b < 0x20 || b == 0xEF // full-width forms start with EF
 }
 
+// hidden returns the group of the character behind an escape such as %20, and
+// the length of the escape, if that character is harmless. Names that were
+// encoded twice are full of them. Anything an attack could use, letters
+// included, has no reason to be hidden.
+func hidden(s string) (Classes, int) {
+	var b [utf8.UTFMax]byte
+	n := 0
+	for i := 0; i+2 < len(s) && s[i] == '%' && n < len(b); i += 3 {
+		hi, lo := unhex(s[i+1]), unhex(s[i+2])
+		if hi > 15 || lo > 15 {
+			break
+		}
+		b[n] = hi<<4 | lo
+		if n++; n == 1 && b[0] < 0x80 {
+			break
+		}
+	}
+	if n == 0 {
+		return 0, 0
+	}
+	switch b[0] {
+	case ' ':
+		return Space, 3
+	case ',', '!':
+		return Sentence, 3
+	}
+	if r, size := utf8.DecodeRune(b[:n]); r > 0x7F && r != utf8.RuneError && (r < 0xFF01 || r > 0xFF5E) && (unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)) {
+		return Letter, 3 * size
+	}
+	return 0, 0
+}
+
+func unhex(c byte) byte {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0'
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10
+	}
+	return 0xFF
+}
+
 func classify(s string) (c Classes) {
-	for _, r := range s {
+	next := 0
+	for i, r := range s {
+		if i < next {
+			continue
+		}
+		if r == '%' {
+			if g, n := hidden(s[i:]); n > 0 {
+				c, next = c|g, i+n
+				continue
+			}
+		}
 		// Full-width forms are often folded to ASCII behind the WAF.
 		if r >= 0xFF01 && r <= 0xFF5E {
 			r -= 0xFEE0
