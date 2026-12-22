@@ -229,7 +229,7 @@ func Report(dir string) ([]byte, error) {
 			}
 			p("")
 		}
-		p("OWASP rules that matched honest text, and what they are needed for. openwaf leaves out 932230, 932235, 932250 and 932380. It counts 932125, 941100 and 942100 only if there is more against a value.\n")
+		p("OWASP rules that matched honest text, and what they are needed for. openwaf counts 932230, 932235, 932250, 932260, 932340, 932370 and 932380 only if what follows looks like a command, and 932125, 941100 and 942100 only if there is more against a value.\n")
 		p("| Rule | Honest texts | Attacks | Attacks no other rule matched |\n|---|---|---|---|")
 		for _, r := range t[0].Rules {
 			p("| %d | %d | %d | %d |", r.Rule, r.Honest, r.Attacks, r.Alone)

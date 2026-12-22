@@ -4,7 +4,7 @@
 
 A firewall for your web app that learns what your visitors normally do, and refuses what doesn't fit. You don't write any rules.
 
-**This is an early version.** It has been tested in simulations and with a demo app, not yet on a busy real site.
+**This is an early version.** It has been [tested](docs/test-results.md) on five real apps, on recorded traffic of 100 websites and against real attack tools, but not yet on a busy real site.
 
 ## How it works
 
@@ -151,7 +151,7 @@ Usually there is nothing to do. `ow status` shows how far it is: in the first da
 
 ## What it can't do
 
-- **Comments and other free text:** people write anything there, so openwaf stops few attacks in it. Your app has to handle such text safely itself.
+- **Stop everything.** Most attacks are refused, also in comments, but not all. Your app still has to handle what people type safely.
 - **Attacks that look like normal use**, such as trying stolen passwords. That is the next step.
 - **More than one app:** run one openwaf for each.
 

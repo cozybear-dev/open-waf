@@ -73,10 +73,12 @@ Those of the earlier steps, plus:
 ## Decisions made while building
 
 - **Second opinions.** Not planned. The lab showed that on WordPress 494 of 600 attacks landed on fields whose rules weren't blocking yet, and all got through. Unusual for the field *and* known to the OWASP rules is now enough to refuse a request.
-- **Which attack rules count** was measured on books and made-up people: four rules misjudge 1 in 100 passages and are hardly ever needed, three more count only with other evidence.
+- **Which attack rules count** was measured on books and made-up people: seven rules misjudge 1 in 100 passages or names such as `Scan & Print` and are hardly ever needed, so they only count if what follows looks like a command. Three more count only with other evidence.
 - **Everyday writing** is told from code: `Smith & Sons`, `"red shoes"`, half a quotation, dashes, `50% off`, `$80`, `;)`, `<3`, web addresses. By itself it never gets anyone refused anymore, but it does get a second opinion.
 - **Plain words** pass where single words are usual, **whole numbers** where decimals are, and **negative numbers** where the field's name says nothing about an amount.
 - **`<` and `(`** are looked at more closely: the start of a tag or a call is something else than `<3` or `(yes)`.
-- **Two independent reviews** found 12 defects each in this step, nearly all proven with a test. All are fixed, and their scenarios are tests now.
+- **Fields without a rule** get second opinions too. sqlmap found the hole in Juice Shop's search through such a field: it is always empty, since the page searches in the browser.
+- **Three independent reviews** found 12, 12 and 8 defects in this step, nearly all proven with a test. All are fixed, and their scenarios are tests now. The fixes of the third had no review of their own.
+- **Small servers.** Tests with two processors showed that requests refused by a temporary rule often went unchecked there. Fixed.
 - **The apps' data is in memory**, and Juice Shop takes two visitors at a time. Its database made everyone wait otherwise.
 - **Not all 1,377 websites** are part of the standard run, since that takes most of a day. It draws 100, always the same.

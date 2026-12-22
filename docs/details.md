@@ -66,8 +66,9 @@ Suspicion builds up per visitor and halves every 30 minutes.
 
 **The second opinion.** The OWASP attack rules know most known attacks, but on their own they misjudge honest visitors now and then. So openwaf asks them only about values that are unusual for their field: values that don't fit the learned rule, or that hold signs nobody uses there. If both agree, the request is refused. That also works for rules that aren't blocking yet, from `score` on, and in free text.
 
-- **Only rules that proved reliable count.** Four attack rules take "; find" or "time (as" in an ordinary sentence for a command, and are left out. Three others only count if there is more against the value. [Test results](test-results.md) shows how that was measured.
+- **Only rules that proved reliable count.** Seven attack rules take "; find", "time (as" or "Scan & Print" for a command, and only count if what follows looks like one. Three others only count if there is more against the value. [Test results](test-results.md) shows how that was measured.
 - **It mends itself.** If it refuses regular visitors in three networks, or a crowd of newcomers, openwaf does without it for that field for a month. If it is only one or two regulars, `openwaf status` asks you. Accepting switches it off for that field for good.
+- **Fields without a rule** get second opinions too: those that few people use, and those that are always empty. openwaf then only knows which signs people use there.
 - **Where people paste code** all the time, such as in a developers' forum, openwaf doesn't ask, since everything looks like an attack there.
 
 The attack rules also run on every other request. By default their matches are just recorded. With `backstop: { mode: score }` they raise suspicion too, up to stage 3. They never refuse anything on their own. `off` saves the processor time, and does away with second opinions.
@@ -114,22 +115,20 @@ openwaf has to see visitors' real addresses, or it takes them all for one visito
 
 ## How well it works
 
-In a simulation with a small shop, 150 regular visitors and 80 new ones a day, after nine days of learning:
+[Test results](test-results.md) has the figures, and [lab/README.md](../lab/README.md) says how to repeat them: five real apps, recorded traffic of 100 real websites, and sqlmap, nuclei and ZAP.
+
+Our own simulation plays special situations with a small shop. Run it with `scripts/go test ./internal/sim -v`.
 
 | | Result |
 |---|---|
-| Ordinary requests refused over the next two days | 0 of 9,276 |
-| Attacks refused in fields for numbers, IDs and email addresses | 148 of 150 |
-| Attacks refused in a name field, where apostrophes are allowed | 22 of 30 |
-| Attacks refused in free text, such as comments | 1 of 30 |
 | 60 attackers trying to teach it to accept their values, against rules in force | Failed |
 | The same from the first day, from two networks | Failed |
 | 200 new visitors arriving by an advert through one shared address | None refused |
-| Another site under attack for twelve days, with the analyst at work | 0 of 63,276 ordinary requests refused |
+| A site under attack for twelve days, with the analyst at work | 0 of 63,276 ordinary requests refused |
 | The analyst replaced by one that proposes 20 random changes a day, for ten days | 0 of 38,078 ordinary requests refused |
 | New version of the shop with longer product numbers | 3 of 120 regulars refused, once each, before the rule was paused |
 
-**Free text is the weak spot.** People write anything in a comment, so learned rules can't tell much there. That leaves the bait and the OWASP rules, and your app has to handle such text safely anyway. The simulation is ours, so treat these figures as a sign that it works, not as proof for your site. Run it with `scripts/go test ./internal/sim -v`.
+**Your site is different.** The recorded traffic comes from few people, and our visitors follow a script. So start with `mode: watch`, and look at who would have been refused.
 
 ## Speed
 
@@ -139,6 +138,7 @@ Delay on a 12-core machine at 200 requests a second, in front of an app that ans
 |---|---|---|
 | Page view, 99th percentile | 0.7 ms | 1.1 ms |
 | 1 KB comment, 99th percentile | 0.5 ms | 5.4 ms |
+| 1 KB comment with something unusual in it, which gets a second opinion, median | 0.2 ms | 8 ms |
 
 These vary by a millisecond or two between runs. Flat out, it handled about 12,000 page views or 1,200 comments of 1 KB a second. The OWASP rules are most of that cost, at about 5 ms of processor time per KB of free text, so very long text is checked in part and marked as such. Measure it yourself with `OPENWAF_LOAD=1 scripts/go test ./internal/proxy -run TestLoad -v`.
 
