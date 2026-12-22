@@ -181,6 +181,7 @@ type Miss struct {
 	T       time.Time
 	F       features.Features
 	Clear   bool // the attack rules found nothing in the request
+	Foreign bool // may have been sent by another website
 }
 
 // Hit is a request that tripped attack rules.
@@ -503,7 +504,7 @@ func (w *Window) count(d *digest, canon policy.Collapser, now time.Time) {
 		for key, list := range r.Misses {
 			for _, m := range list {
 				if p := people[m.C]; p != nil {
-					w.misses[key] = append(w.misses[key], Miss{p, m.Kind, m.Risky, m.Soft, m.Mode, m.OK, m.Blocked, m.T, m.F, m.Clear})
+					w.misses[key] = append(w.misses[key], Miss{p, m.Kind, m.Risky, m.Soft, m.Mode, m.OK, m.Blocked, m.T, m.F, m.Clear, m.Foreign})
 				}
 			}
 		}

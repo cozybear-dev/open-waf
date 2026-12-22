@@ -57,10 +57,11 @@ func TestARuleOnTrialOnlyWatches(t *testing.T) {
 	}
 }
 
-// A page that only takes single words refuses others without calling them attacks.
+// A field that only takes single words puts up with a few, and refuses signs
+// without calling all of them attacks.
 func TestWordsRule(t *testing.T) {
 	r := &Rule{Types: []features.Type{features.Word}, MaxLen: 20}
-	for v, want := range map[string]Verdict{"price": {}, "new arrivals": {Kind: "type"}, "a;b": {Kind: "type", Risky: true}} {
+	for v, want := range map[string]Verdict{"price": {}, "new arrivals": {Kind: "type", Soft: true}, "new/arrivals": {Kind: "type"}, "a;b": {Kind: "type", Risky: true}} {
 		if got := r.Check(f(v)); got != want {
 			t.Errorf("%s: %+v", v, got)
 		}

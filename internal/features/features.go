@@ -66,7 +66,7 @@ const (
 	Bracket  // [ ]
 	Sequence // ../ -- /*
 	Apostrophe
-	Everyday // " & % $ ; -- the way people write them: "red shoes", Smith & Sons, 50% off, $80
+	Everyday // " & % $ ; -- < > the way people write them: "red shoes", Smith & Sons, 50% off, $80, <3
 	Markup   // < where a tag starts, unlike in <3
 	Call     // ( after a name, unlike in "kid(s)"
 )
@@ -215,25 +215,35 @@ func everyday(s string, i int) bool {
 	after, _ := utf8.DecodeRuneInString(s[i+1:])
 	word := func(r rune) bool { return r != utf8.RuneError && (unicode.IsLetter(r) || unicode.IsNumber(r)) }
 	switch s[i] {
+	case '<':
+		return strings.ContainsRune("3=- ", after) && i+1 < len(s) || strings.HasPrefix(s[i:], "</3") && (i+3 == len(s) || !word(rune(s[i+3])) && s[i+3] != '>')
+	case '>':
+		return (i == 0 || strings.ContainsRune(" -=", before)) && (i+1 == len(s) || strings.ContainsRune(" =", after))
 	case '&':
 		if before == ' ' && after == ' ' && i >= 2 {
 			first, _ := utf8.DecodeLastRuneInString(s[:i-1])
 			second, _ := utf8.DecodeRuneInString(s[i+2:])
 			return (word(first) || first == '.' || first == ')') && word(second)
 		}
-		return before >= 'A' && before <= 'Z' && after >= 'A' && after <= 'Z' // AT&T
+		return unicode.IsLetter(before) && after >= 'A' && after <= 'Z' && !strings.Contains(s, "=") // AT&T
 	case ';':
-		return unicode.IsLetter(before) && (i+1 == len(s) || after == ' ' || after == '\n' || after == '\r')
+		if before == ' ' && i >= 2 { // French puts a space before it
+			before, _ = utf8.DecodeLastRuneInString(s[:i-1])
+		}
+		return (word(before) || strings.ContainsRune(".!?-\"", before)) && before != utf8.RuneError && (i+1 == len(s) || strings.ContainsRune(" \r\n)", after) || strings.HasPrefix(s[i:], ";-)"))
 	case '%':
-		return before >= '0' && before <= '9' && (i+1 == len(s) || strings.ContainsRune(" ,.!?):;", after))
+		return before >= '0' && before <= '9' && (i+1 == len(s) || strings.ContainsRune(" ,.!?):;-", after))
 	case '$':
-		return after >= '0' && after <= '9' && (i == 0 || before == ' ' || before == '(')
+		if after >= '0' && after <= '9' {
+			return i == 0 || strings.ContainsRune(" (-", before) || (before >= 'A' && before <= 'Z')
+		}
+		return before >= '0' && before <= '9' && (i+1 == len(s) || strings.ContainsRune(" ,.!?)", after))
 	}
 	return false
 }
 
-// dashed reports whether every -- stands between words, for want of a longer dash.
-// At the end, SQL would take it for the start of a comment.
+// dashed reports whether every -- is a dash between words or before speech. At
+// the end or after a quote, SQL would take it for the start of a comment.
 func dashed(s string) bool {
 	for i := 0; ; {
 		n := strings.Index(s[i:], "--")
@@ -241,38 +251,34 @@ func dashed(s string) bool {
 			return true
 		}
 		i += n
-		before, _ := utf8.DecodeLastRuneInString(strings.TrimSuffix(s[:i], " "))
-		after, _ := utf8.DecodeRuneInString(strings.TrimPrefix(s[i+2:], " "))
-		spaced := i > 0 && s[i-1] == ' '
-		if i += 2; !unicode.IsLetter(before) || !unicode.IsLetter(after) || spaced != (i < len(s) && s[i] == ' ') {
+		first := strings.TrimSuffix(s[:i], " ")
+		before, _ := utf8.DecodeLastRuneInString(first)
+		i += 2
+		after, _ := utf8.DecodeRuneInString(strings.TrimPrefix(s[i:], " "))
+		if (first != "" && !unicode.IsLetter(before) && !strings.ContainsRune(".,!?\"”»\n", before)) || !(unicode.IsLetter(after) || strings.HasPrefix(s[i:], ",") || strings.HasPrefix(s[i:], "\"")) {
 			return false
 		}
 	}
 }
 
-// quoted reports whether every double quote opens or closes a quotation, as in
-// a "red" shoe. One that is left over could be breaking out of something.
+// quoted reports whether every double quote is where people put them: before a
+// word or after one, or after a number, for inches.
 func quoted(s string) bool {
-	open := false
 	for i := 0; i < len(s); i++ {
 		if s[i] != '"' {
 			continue
 		}
 		before, _ := utf8.DecodeLastRuneInString(s[:i])
 		after, _ := utf8.DecodeRuneInString(s[i+1:])
-		if !open && before >= '0' && before <= '9' && (i+1 == len(s) || strings.ContainsRune(" ,.)", after)) {
-			continue // inches
-		}
-		if !open {
-			if (i > 0 && before != ' ' && before != '(' && before != '\n') || !(unicode.IsLetter(after) || unicode.IsNumber(after)) || after == utf8.RuneError {
-				return false
-			}
-		} else if !(unicode.IsLetter(before) || unicode.IsNumber(before) || strings.ContainsRune(".,!?%)", before)) || (i+1 < len(s) && !strings.ContainsRune(" .,!?):;\r\n", after)) {
+		word := func(r rune) bool { return r != utf8.RuneError && (unicode.IsLetter(r) || unicode.IsNumber(r)) }
+		opens := (i == 0 || strings.ContainsRune(" (\n-", before)) && word(after)
+		closes := (word(before) || strings.ContainsRune(".,!?%)-", before)) && (i+1 == len(s) || strings.ContainsRune(" .,!?):;-\r\n", after))
+		inside := before > 0x7F && after > 0x7F && word(before) && word(after) // as in Hebrew
+		if !opens && !closes && !inside {
 			return false
 		}
-		open = !open
 	}
-	return !open
+	return true
 }
 
 var (
@@ -315,6 +321,8 @@ func webAddress(s string) bool {
 // call such as alert("x").
 var (
 	reCommand = regexp.MustCompile(` /[A-Za-z]| -[A-Za-z]| --[A-Za-z]`)
+	reToken   = regexp.MustCompile(`\S*[&%]\S*`)
+	reEntity  = regexp.MustCompile(`^&(amp|nbsp|euro|copy|reg|deg|[A-Za-z]{1,2}(acute|grave|circ|uml|cedil|tilde|ring|slash|lig));`)
 	reCall    = regexp.MustCompile(`[A-Za-z0-9_]\(`)
 )
 
@@ -336,7 +344,7 @@ func Where(s string, want Classes, fn func(at int)) {
 		want |= Paren
 	}
 	if want&Everyday != 0 {
-		want |= Quote | Pipe | Dollar | Percent | Semicolon
+		want |= Quote | Pipe | Dollar | Percent | Semicolon | Angle
 	}
 	t := single()
 	for i, r := range s {
@@ -365,8 +373,27 @@ func classify(s string) (c Classes) {
 	next := 0
 	brief := len(s) <= maxBrief
 	dots := strings.Contains(s, "..") // then a hidden slash is no part of an ordinary address
+	joins := false                    // it has a sign that could join two commands
+	var places [][]int                // web addresses in it
+	if brief && strings.ContainsAny(s, "&%") {
+		for _, at := range reToken.FindAllStringIndex(s, -1) {
+			if webAddress(s[at[0]:at[1]]) {
+				places = append(places, at)
+			}
+		}
+	}
+	inPlace := func(i int) bool {
+		for len(places) > 0 && i >= places[0][1] {
+			places = places[1:]
+		}
+		return len(places) > 0 && i >= places[0][0]
+	}
 	asWritten := func(i int, risky Classes) Classes {
+		if brief && risky&(Pipe|Percent) != 0 && inPlace(i) {
+			return Everyday
+		}
 		if brief && everyday(s, i) {
+			joins = joins || s[i] == '&' || s[i] == ';' || s[i] == '>'
 			return Everyday
 		}
 		return risky
@@ -375,12 +402,18 @@ func classify(s string) (c Classes) {
 		if i < next {
 			continue
 		}
-		if r == '%' {
+		if r == '&' && brief {
+			if n := len(reEntity.FindString(s[i:])); n > 0 {
+				c, next = c|Everyday, i+n
+				continue
+			}
+		}
+		if r == '%' && brief {
 			if g, n := hidden(s[i:]); n > 0 {
 				c, next = c|g, i+n
 				continue
 			}
-			if brief && passedOn(s[i:]) && !dots {
+			if passedOn(s[i:]) && !dots {
 				c, next = c|Everyday, i+3
 				continue
 			}
@@ -419,7 +452,7 @@ func classify(s string) (c Classes) {
 			case '"', '`':
 				c |= Quote // but see below
 			case '<', '>':
-				c |= Angle
+				c |= asWritten(i, Angle)
 				if after := strings.TrimLeft(s[i:min(i+4, len(s))], "<＜"); r == '<' && after != "" && (after[0] == '/' || after[0] == '!' || after[0] == '?' || after[0]|0x20 >= 'a' && after[0]|0x20 <= 'z') {
 					c |= Markup
 				}
@@ -469,13 +502,10 @@ func classify(s string) (c Classes) {
 	if !brief {
 		return c
 	}
-	if c&(Pipe|Percent) != 0 && webAddress(s) {
-		c = c&^(Pipe|Percent) | Everyday
-	}
 	if c&Quote != 0 && !strings.ContainsAny(s, "`＂｀") && quoted(s) && !reCall.MatchString(s) {
 		c = c&^Quote | Everyday
 	}
-	if c&Everyday != 0 && strings.ContainsAny(s, "&;") && reCommand.MatchString(s) {
+	if joins && reCommand.MatchString(s) {
 		c |= Pipe
 	}
 	return c

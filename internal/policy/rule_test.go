@@ -117,8 +117,13 @@ func TestWholeNumbersAreDecimalNumbersToo(t *testing.T) {
 	if v := code.Check(ex.Extract("code", "4929871236541287")); v.Kind != "" {
 		t.Errorf("a code that happens to be all digits: %+v", v)
 	}
-	if v := code.Check(ex.Extract("code", "49298")); v.Kind == "" {
-		t.Error("a short number is no code")
+	if v := code.Check(ex.Extract("code", "xKcdfGhtYwqPmnbVcxzLkj")); v.Kind != "" {
+		t.Errorf("a code that happens to be all letters: %+v", v)
+	}
+	for _, short := range []string{"49298", "admin"} {
+		if v := code.Check(ex.Extract("code", short)); v.Kind == "" {
+			t.Errorf("%s is no code", short)
+		}
 	}
 	amount := Rule{Mode: Block, Types: []features.Type{features.Int}, MaxLen: 8}
 	if v := amount.Check(ex.Extract("n", "19.95")); v.Kind != "type" || v.Risky {

@@ -34,7 +34,7 @@ func Derive(e *Evidence, need int) *policy.Rule {
 	seen := policy.Plain
 	for i := range features.Names {
 		g := features.Classes(1) << i
-		if s := e.Groups[g]; (s != nil && s.Some() && s.Clients()*usual >= all) || many(e.OtherGroups[g]) {
+		if s := e.Groups[g]; (s != nil && (s.Trusted || s.Some() && s.Clients()*usual >= all)) || many(e.OtherGroups[g]) {
 			seen |= policy.Groups(g)
 		}
 	}

@@ -344,11 +344,14 @@ func (t *Tracker) Allow(id Identity, now time.Time) bool {
 }
 
 // Pardon ends every block and suspicion. What visitors have done well stays, and
-// so does being caught by bait.
+// so does being caught by bait, which can't be a misjudgement.
 func (t *Tracker) Pardon() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, s := range t.m {
+		if !slices.ContainsFunc(s.Reasons, func(r string) bool { return strings.HasPrefix(r, "decoy") }) {
+			s.FlagAt = time.Time{}
+		}
 		s.Score, s.Until, s.Block, s.ShortAt, s.Long, s.LongAt, s.Reasons = 0, time.Time{}, 0, time.Time{}, 0, time.Time{}, nil
 	}
 }

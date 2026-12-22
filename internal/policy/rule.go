@@ -126,13 +126,13 @@ func (r *Rule) Check(f features.Features) Verdict {
 	}
 	if len(r.Types) > 0 {
 		switch {
-		case !r.Accepts(f.Type) && !(f.Type == features.Int && f.Len >= 16 && slices.Contains(r.Types, features.Token)): // a code can have digits only
-			// Where only single words go, a few words are unusual, but no more. If
-			// words are one kind of several, refusing them would protect nothing.
-			// If they are the only kind, a choice was made for a fixed set.
+		case !r.Accepts(f.Type) && !((f.Type == features.Int || f.Type == features.Word) && f.Len >= 16 && slices.Contains(r.Types, features.Token)): // a code can happen to have digits or letters only
+			// Where only single words go, a few plain words are unusual, but no more.
+			// Refusing them would protect nothing: attacks made of words alone get a
+			// second opinion.
 			wordy := slices.Contains(r.Types, features.Word) && !slices.ContainsFunc(r.Types, numeric)
 			risky := f.Classes&Code != 0 || (!wordy && suspicious(f))
-			return Verdict{Kind: "type", Risky: risky, Soft: wordy && !risky && len(r.Types) > 1 && Groups(f.Classes)&^Plain == 0}
+			return Verdict{Kind: "type", Risky: risky, Soft: wordy && !risky && Groups(f.Classes)&^Plain == 0}
 		case f.Neg && !r.Neg:
 			return Verdict{Kind: "negative"}
 		case r.MaxLen > 0 && f.Len > r.MaxLen:

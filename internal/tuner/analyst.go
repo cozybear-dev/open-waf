@@ -72,6 +72,11 @@ func certain(field string, r policy.Rule) bool {
 	return most >= openBelow
 }
 
+// amounts are names of fields in which a negative number means trouble, such as
+// ordering minus five. Elsewhere it is just a number: a server ID, a time zone, or
+// -1 for "none".
+var amounts = regexp.MustCompile(`(?i)(qty|quant|count|amount|amt|price|total|cost|sum|num|items?$|pieces|persons|people|guests|adults|children|nights|days|limit|size|page|offset|age$|stock|points|credit|balance|discount|tip$|fee|weight|units?$|aantal|menge|anzahl|cantidad|prijs|preis|precio|prix)`)
+
 // roomy accepts any short text without the signs that attacks are made of. An
 // apostrophe or & only raises an eyebrow: "c/o O'Brien", "Smith & Sons".
 func roomy(r policy.Rule) policy.Rule {

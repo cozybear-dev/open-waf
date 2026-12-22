@@ -87,6 +87,10 @@ case "${1:-}" in
     shift; fetch
     run="$(mktemp -d "$cache/data/run-XXXXXX")"; trap 'rm -rf "$run"' EXIT
     lab traffic -data "/lab/data/$(basename "$run")" "$@" /lab/traffic ;;
+  texts) # honest texts and attacks, one by one
+    fetch
+    run="$(mktemp -d "$cache/data/run-XXXXXX")"; trap 'rm -rf "$run"' EXIT
+    lab texts "/lab/data/$(basename "$run")" "${2:-/lab/results/latest}" /lab/traffic ;;
   seeds) # the shop of internal/sim with other visitors each time
     mkdir -p "$cache/results/latest"
     OPENWAF_SEEDS="${2:-40}" golang test ./internal/sim -run ManySeeds -v -timeout 2h -count 1 | tee /dev/stderr | sed -n 's/.*RESULT //p' > "$cache/results/latest/seeds.jsonl" ;;
@@ -98,11 +102,11 @@ case "${1:-}" in
     fetch_tools; docker build -q -t openwaf-lab-waf "$root" >/dev/null
     for tool in ${2:-sqlmap nuclei zap}; do attack "$tool" straight; attack "$tool" openwaf; done ;;
   all)
-    fetch; "$0" seeds; "$0" traffic -sites 100 -out /lab/results/latest/traffic
+    fetch; "$0" texts; "$0" seeds; "$0" traffic -sites 100 -out /lab/results/latest/traffic
     "$0" up; "$0" apps -out /lab/results/latest/apps; "$0" tools
     "$0" report; "$0" down ;;
   report) lab report "/lab/results/${2:-latest}" ;;
-  *) sed -n '2,3p' "$0"; echo "Usage: scripts/lab all | fetch | traffic [flags] | seeds [n] | up | apps [flags] | tools [tool] | report [folder] | look <app> | down"; exit 2 ;;
+  *) sed -n '2,3p' "$0"; echo "Usage: scripts/lab all | fetch | texts | traffic [flags] | seeds [n] | up | apps [flags] | tools [tool] | report [folder] | look <app> | down"; exit 2 ;;
 esac
 }
 main "$@"; exit

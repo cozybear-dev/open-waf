@@ -194,6 +194,34 @@ func Report(dir string) ([]byte, error) {
 		p("")
 	}
 
+	if t, err := readAll[TextsResult](filepath.Join(dir, "texts.json")); err != nil {
+		return nil, err
+	} else if len(t) > 0 {
+		p("## Single texts, in a field where nobody has used any special sign yet\n")
+		p("The hardest case for the second opinion. Everything is sent once, by someone new.\n")
+		for _, part := range []struct {
+			title string
+			by    map[string]map[string]*Tally
+		}{{"Honest text", t[0].Honest}, {"Attacks", t[0].Attacks}} {
+			p("| %s | Refused as a comment | Refused in a short field | Would be refused by the OWASP rules |\n|---|---|---|---|", part.title)
+			for _, kind := range slices.Sorted(maps.Keys(part.by["free"])) {
+				free, short := part.by["free"][kind], part.by["short"][kind]
+				in := "-"
+				if short != nil {
+					in = share(short.Refused, short.Sent)
+				}
+				p("| %s | %s | %s | %s |", strings.ToUpper(kind[:1])+kind[1:], share(free.Refused, free.Sent), in, share(free.Classic, free.Sent))
+			}
+			p("")
+		}
+		p("Attack rules that matched honest text:\n")
+		p("| Rule | Honest texts | Attacks | Attacks no other rule matched |\n|---|---|---|---|")
+		for _, r := range t[0].Rules {
+			p("| %d | %d | %d | %d |", r.Rule, r.Honest, r.Attacks, r.Alone)
+		}
+		p("")
+	}
+
 	if f, err := os.Open(filepath.Join(dir, "seeds.jsonl")); err == nil {
 		defer f.Close()
 		var all []seedResult

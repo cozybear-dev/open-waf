@@ -735,6 +735,7 @@ func TestASecondOpinionThatRefusesRegularsIsDropped(t *testing.T) {
 		{"three regulars", []int{1, 9, 17}, false, true, false},
 		{"three regulars with three texts each", []int{1, 9, 17, 1, 9, 17, 1, 9, 17}, false, true, false},
 		{"three regulars, sent by another website", []int{1, 9, 17}, true, false, false},
+		{"regulars everywhere who come back from paying", []int{1, 9, 17, 25, 33, 41, 49, 57, 65, 73}, true, true, false},
 		{"five invented visitors", newcomers(5), false, false, false},
 		{"a crowd of newcomers", newcomers(12), false, true, false},
 	} {
@@ -780,6 +781,37 @@ func TestASecondOpinionThatRefusesRegularsIsDropped(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What the operator said about second opinions outlives trouble with the tuner's
+// memory, and goes back with a rollback.
+func TestTheOperatorsWordOnSecondOpinions(t *testing.T) {
+	s := settled(t)
+	before := s.tuner.Status().Version
+	for range 3 {
+		s.oppose(1, "select 5 from 1", false)
+	}
+	s.step(6 * time.Hour)
+	held := s.tuner.Status().Held
+	if len(held) != 1 || !held[0].Opinion {
+		t.Fatalf("%+v", held)
+	}
+	if err := s.tuner.Accept(held[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(s.cfg.DataDir, "tuner", "state.json"), []byte("{oops"), 0o600)
+	s.restart()
+	s.step(6 * time.Hour)
+	if !s.rule(page).Alone {
+		t.Error("forgotten with the damaged state")
+	}
+	if err := s.tuner.Rollback(before); err != nil {
+		t.Fatal(err)
+	}
+	s.step(6 * time.Hour)
+	if s.rule(page).Alone {
+		t.Error("still there after going back")
 	}
 }
 

@@ -64,7 +64,7 @@ func (s *site) market(days float64) {
 				s.send(n, "GET", "/list", "query:sort", []string{"price", "name", "newest"}[(n+v)%3])
 			}
 			s.send(n, "GET", "/products/"+string([]byte{'a' + byte(n%20), 'x'}), "", "")
-			text := []string{"It's great, thanks!", "Fast & cheap; good, really.", "100% happy, 5 < 6!"}[n%3]
+			text := []string{"It's great, thanks!", "Fast & cheap; good, really.", "100% happy, {really}!"}[n%3]
 			if n%10 == 0 {
 				s.send(n, "POST", "/comments", "form:text", text, 942100) // a false alarm of the attack rules
 			} else {
@@ -114,7 +114,7 @@ func TestTightenARule(t *testing.T) {
 	if r := s.rule(sorting); r == nil || r.Mode != policy.Block || len(r.Types) != 0 {
 		t.Fatalf("setup: %+v\n%s", r, s.log())
 	}
-	if s.send(9501, "GET", "/list", "query:sort", "two words") != 200 {
+	if s.send(9501, "GET", "/list", "query:sort", "two/words") != 200 {
 		t.Fatal("setup: text should pass")
 	}
 	p := s.propose(Proposal{Kind: "tighten", Rule: sorting, Types: []string{"word"}, MaxLen: 20})
@@ -122,11 +122,11 @@ func TestTightenARule(t *testing.T) {
 	if got := s.outcome(p.ID); got.Status != "testing" {
 		t.Fatalf("%+v", got)
 	}
-	if s.send(9500, "GET", "/list", "query:sort", "two words") != 200 {
+	if s.send(9500, "GET", "/list", "query:sort", "two/words") != 200 {
 		t.Error("a rule on trial refused someone")
 	}
 	s.market(1.5)
-	if got := s.outcome(p.ID); got.Status != "in force" || s.send(1, "GET", "/list", "query:sort", "two words") != 403 || s.send(1, "GET", "/list", "query:sort", "price") != 200 {
+	if got := s.outcome(p.ID); got.Status != "in force" || s.send(1, "GET", "/list", "query:sort", "two/words") != 403 || s.send(1, "GET", "/list", "query:sort", "price") != 200 {
 		t.Errorf("%+v %+v\n%s", got, s.rule(sorting), s.log())
 	}
 	s.market(2)
@@ -301,7 +301,7 @@ func TestTemporaryRule(t *testing.T) {
 	s := newSite(t)
 	s.market(2)
 	p := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"dollar", "brace"}, Days: 10})
-	hurts := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"angle"}, Days: 10})
+	hurts := s.propose(Proposal{Kind: "temporary", Page: "POST /comments", Field: "form:text", Signs: []string{"brace"}, Days: 10})
 	nobody := s.propose(Proposal{Kind: "temporary", Signs: []string{"backslash", "percent"}, Days: 10})
 	s.step(time.Hour)
 	if s.outcome(p.ID).Status != "in force" || s.outcome(hurts.ID).Status != "refused" || s.outcome(nobody.ID).Status != "refused" {
@@ -416,7 +416,7 @@ func otherwise(t *testing.T, office int, status string) {
 			}
 			s.net = "n_00000000000000aa"
 			for n := range office {
-				if s.sendFrom(700+n, "GET", "/list", "query:ref", "our own reference") == 403 {
+				if s.sendFrom(700+n, "GET", "/list", "query:ref", "our/own reference") == 403 {
 					refused++
 				}
 			}
@@ -449,13 +449,13 @@ func TestATightRuleIsTakenBack(t *testing.T) {
 	}
 	s.net = "n_00000000000000aa"
 	for n := range 3 {
-		if s.sendFrom(n, "GET", "/list", "query:sort", "lowest price first") != 403 {
+		if s.sendFrom(n, "GET", "/list", "query:sort", "price/lowest first") != 403 {
 			t.Fatal("setup: not refused")
 		}
 	}
 	s.net = ""
 	s.step(time.Hour)
-	if s.send(1, "GET", "/list", "query:sort", "lowest price first") != 200 || s.outcome(p.ID).Status != "refused" {
+	if s.send(1, "GET", "/list", "query:sort", "price/lowest first") != 200 || s.outcome(p.ID).Status != "refused" {
 		t.Errorf("%+v\n%s", s.outcome(p.ID), s.log())
 	}
 }
@@ -853,7 +853,7 @@ func TestTheOperatorCanUndoWhatTheyAccepted(t *testing.T) {
 		t.Error(err)
 	}
 	s.pol.Reload()
-	if s.send(1, "GET", "/list", "query:sort", "two words") != 200 {
+	if s.send(1, "GET", "/list", "query:sort", "two/words") != 200 {
 		t.Errorf("%s", s.rule(sorting))
 	}
 }

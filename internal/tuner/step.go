@@ -295,6 +295,11 @@ func (t *Tuner) collapse(paths []string) {
 		l := t.st.Rules[key]
 		delete(t.st.Rules, key)
 		into := method + " " + to + "|" + field
+		for _, h := range t.st.Held {
+			if h.Rule == key {
+				h.Rule = into // so that an answer finds it
+			}
+		}
 		if other := t.st.Rules[into]; other != nil {
 			// The more careful of the two, accepting what either did.
 			mode, rev := other.Rule.Mode, max(other.Rule.Rev, l.Rule.Rev)
@@ -361,6 +366,9 @@ func (t *Tuner) learn(w *learn.Window, now time.Time) {
 			r := learn.Derive(e, w.Need)
 			if r == nil {
 				continue
+			}
+			if len(r.Types) > 0 && t.cfg.Analyst && !amounts.MatchString(field) {
+				r.Neg = true
 			}
 			if l == nil {
 				why := fmt.Sprintf("learned from %d visitors", e.All.Clients())
@@ -499,12 +507,12 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 	for _, key := range sortedKeys(t.st.Rules) {
 		l := t.st.Rules[key]
 		route, field := split(key)
-		if l.Born == 0 || field == "params" || field == "path" {
+		if l.Born == 0 || field == "params" {
 			continue
 		}
 		res := w.Result(key, l.Rule.Rev, l.Born)
 		res.Misses = t.opinions(key, l, w, res.Misses, now)
-		if t.handsOff(l, now) {
+		if t.handsOff(l, now) || field == "path" {
 			continue
 		}
 		if !l.Trial.IsZero() && !now.Before(l.Trial) {
@@ -582,12 +590,16 @@ func (t *Tuner) mend(w *learn.Window, now time.Time) map[string]bigChange {
 //
 // This goes for pinned rules too, as it doesn't change what they accept.
 func (t *Tuner) opinions(key string, l *Life, w *learn.Window, misses []learn.Miss, now time.Time) (rest []learn.Miss) {
-	var c crowd
+	var c, sent crowd // sent: maybe by another website, as payments and logins return
 	times := 0
 	for _, m := range misses {
-		if m.Kind != "attack" {
+		switch {
+		case m.Kind != "attack":
 			rest = append(rest, m)
-		} else if m.Blocked && w.Real(m.Person) && m.T.After(l.Alone) && m.T.After(l.Quiet) {
+		case !m.Blocked || !w.Real(m.Person) || !m.T.After(l.Alone) || !m.T.After(l.Quiet):
+		case m.Foreign:
+			sent.add(m)
+		default:
 			c.add(m)
 			if m.Est {
 				times++
@@ -597,6 +609,9 @@ func (t *Tuner) opinions(key string, l *Life, w *learn.Window, misses []learn.Mi
 	id := heldID(key + opinionQuestion)
 	switch {
 	case now.Before(l.Alone):
+	case sent.EstablishedNets() >= 10:
+		c = sent
+		fallthrough
 	case c.EstablishedNets() >= 3 || (c.Clients() >= 10 && c.Nets() >= 8):
 		l.Alone = now.Add(lasts)
 		delete(t.st.Held, id)

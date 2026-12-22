@@ -141,8 +141,9 @@ func loadState(path string) (*state, bool, error) {
 // operator holds what the operator has decided. It has a file of its own, so
 // that it outlives any trouble with the rest.
 type operator struct {
-	Frozen bool     `json:"frozen,omitempty"`
-	Pins   []string `json:"pins,omitempty"`
+	Frozen bool                 `json:"frozen,omitempty"`
+	Pins   []string             `json:"pins,omitempty"`
+	Alone  map[string]time.Time `json:"alone,omitempty"` // fields without a second opinion, and until when
 }
 
 func (s *state) decided() operator {
@@ -150,6 +151,12 @@ func (s *state) decided() operator {
 	for _, k := range sortedKeys(s.Rules) {
 		if s.Rules[k].Pinned {
 			o.Pins = append(o.Pins, k)
+		}
+		if at := s.Rules[k].Alone; !at.IsZero() {
+			if o.Alone == nil {
+				o.Alone = map[string]time.Time{}
+			}
+			o.Alone[k] = at
 		}
 	}
 	return o
@@ -170,6 +177,9 @@ func (s *state) obey(path string) error {
 	s.Frozen = o.Frozen
 	for k, l := range s.Rules {
 		l.Pinned = slices.Contains(o.Pins, k)
+		if at := o.Alone[k]; at.After(l.Alone) {
+			l.Alone = at
+		}
 	}
 	return nil
 }

@@ -120,6 +120,7 @@ type miss struct {
 	T       time.Time         `json:"t"`
 	F       features.Features `json:"f"`
 	Clear   bool              `json:"clear,omitempty"` // the attack rules looked at the request too and found nothing
+	Foreign bool              `json:"fr,omitempty"`    // may have been sent by another website
 }
 
 func newDigest(start time.Time) *digest {
@@ -179,11 +180,8 @@ func (d *digest) add(e *events.Event, shape string) {
 		d.Routes[name] = r
 	}
 	for _, m := range e.Mis {
-		if m.Kind == "attack" && e.Foreign {
-			continue // says nothing about what the visitor sends
-		}
 		key := fmt.Sprintf("%s#%d", m.Rule, m.Rev)
-		what := miss{ci, m.Kind, m.Risky, m.Soft, m.Mode, ok, e.Action == "baseline", e.T, culprit(e, m.Rule), len(e.Rules) == 0 && (e.Action == "pass" || e.Checked)}
+		what := miss{ci, m.Kind, m.Risky, m.Soft, m.Mode, ok, e.Action == "baseline", e.T, culprit(e, m.Rule), len(e.Rules) == 0 && (e.Action == "pass" || e.Checked), e.Foreign}
 		if list := r.Misses[key]; d.room(len(list), func(i int) int { return list[i].C }, ci) {
 			r.Misses[key] = append(r.Misses[key], what)
 		}

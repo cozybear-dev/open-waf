@@ -25,6 +25,7 @@ const usage = `Usage: lab <command>
   traffic [flags] <traffic folder>    learn from recorded traffic and try the rest
   look <app>                          set an app up, visit it a few times and show every request
   report <results folder>             the results as Markdown
+  texts <data> <results> <traffic>    judge honest texts and attacks one by one
   apps [flags] <traffic folder>       have people use the real apps, then attack them
 `
 
@@ -51,6 +52,16 @@ func run(args []string) error {
 		return look(args[1])
 	case "apps":
 		return apps(args[1:])
+	case "texts":
+		all, err := lab.ReadAttacks(filepath.Join(args[3], "malicious.zip"))
+		if err != nil {
+			return err
+		}
+		res, err := lab.Texts(all, args[1])
+		if err != nil {
+			return err
+		}
+		return save(args[2], "texts", res)
 	case "report":
 		b, err := lab.Report(args[1])
 		os.Stdout.Write(b)

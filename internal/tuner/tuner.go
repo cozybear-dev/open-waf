@@ -300,9 +300,8 @@ func (t *Tuner) Accept(id string) error {
 	}
 	if l := t.st.Rules[h.Rule]; l != nil {
 		if h.Opinion {
-			l.Alone = t.now().AddDate(10, 0, 0)
+			t.trust(h.Rule, l)
 			t.note(h.Rule, "no longer asking the attack rules", "accepted by the operator")
-			delete(t.st.Held, id)
 			return t.publish()
 		}
 		if h.Next != nil {
@@ -313,7 +312,7 @@ func (t *Tuner) Accept(id string) error {
 			l.Was = &Undoable{Rule: was, Proposal: h.Proposal, Accepted: true}
 		} else if len(h.Values) > 0 {
 			t.accept(h.Rule, l, h.Values, "accepted by the operator")
-			l.Alone = t.now().AddDate(10, 0, 0) // or the attack rules might refuse it after all
+			t.trust(h.Rule, l) // or the attack rules might refuse it after all
 		} else {
 			t.goEasy(h.Rule, l, t.now(), ban, "as the operator asked")
 		}
@@ -321,6 +320,12 @@ func (t *Tuner) Accept(id string) error {
 	}
 	delete(t.st.Held, id)
 	return t.publish()
+}
+
+// trust does without the attack rules for a field, because the operator says so.
+func (t *Tuner) trust(key string, l *Life) {
+	l.Alone = t.now().AddDate(10, 0, 0)
+	delete(t.st.Held, heldID(key+opinionQuestion))
 }
 
 // Dismiss drops a waiting change. It comes back if visitors keep sending it.
@@ -355,6 +360,9 @@ func (t *Tuner) Rollback(version int) error {
 	until := t.now().Add(handsOff)
 	for key, l := range t.st.Rules {
 		r, had := old[key]
+		if had && !r.Alone {
+			l.Alone = time.Time{} // that goes back as well
+		}
 		if had && same(r, l.Rule) && r.Mode == l.Rule.Mode {
 			continue
 		}

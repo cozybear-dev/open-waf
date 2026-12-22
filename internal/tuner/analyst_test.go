@@ -425,3 +425,29 @@ func TestNewCountry(t *testing.T) {
 		t.Errorf("%d refused, %v", refused, got)
 	}
 }
+
+// Minus five of something is an attempt to cheat. For a server or a time zone it
+// is just another number.
+func TestNegativeNumbers(t *testing.T) {
+	s := newAnalyzed(t)
+	fields := map[string]int{"form:quantity": 403, "form:order[price]": 403, "form:aantal": 403, "form:svrid": 200, "form:tz": 200}
+	for range 6 * 4 {
+		for n := range 200 {
+			for f := range fields {
+				s.send(n, "POST", "/order", f, fmt.Sprint(1+n%9))
+			}
+		}
+		s.step(6 * time.Hour)
+	}
+	for f, want := range fields {
+		if m := s.mode("POST /order|" + f); m != policy.Block {
+			t.Fatalf("setup: %s is in %s", f, m)
+		}
+		if got := s.send(5001, "POST", "/order", f, "-5"); got != want {
+			t.Errorf("-5 in %s got %d, want %d: %s", f, got, want, s.rule("POST /order|"+f))
+		}
+		if got := s.send(5002, "POST", "/order", f, "1 or 1=1"); got != 403 {
+			t.Errorf("an attack in %s got %d", f, got)
+		}
+	}
+}
