@@ -9,7 +9,10 @@ import (
 
 // WordPress is a blog: people read, search and comment, some have an account,
 // and a few write.
-var WordPress = &App{Name: "wordpress", Upstream: "http://wordpress", Host: "blog.example", Setup: setupWordPress, Visit: visitWordPress}
+var WordPress = &App{Name: "wordpress", Upstream: "http://wordpress", Host: "blog.example", Setup: setupWordPress, Visit: visitWordPress,
+	SignIn:  signInBy("/wp-login.php", "loginform", "log", "pwd", "wp-submit"),
+	Record:  func(p *Person, n int) *Answer { return p.API("GET", fmt.Sprintf("/wp-json/wp/v2/posts/%d", n), nil) },
+	Records: "posts through the API, by number"}
 
 const labPassword = "only-for-the-lab-1"
 

@@ -10,7 +10,18 @@ import (
 // JuiceShop is a web shop whose pages are built in the browser, so nearly
 // everything goes over a JSON API. It is vulnerable on purpose.
 var JuiceShop = &App{Name: "juice-shop", Upstream: "http://juice-shop:3000", Host: "shop.example", Crowd: 2, // its database makes others wait ever longer
-	Setup: func(*Person, *rand.Rand, []Human) error { return nil }, Visit: visitJuiceShop}
+	Setup: func(*Person, *rand.Rand, []Human) error { return nil }, Visit: visitJuiceShop,
+	SignIn: func(p *Person, user, password string) *Answer {
+		return p.API("POST", "/rest/user/login", map[string]any{"email": user, "password": password})
+	},
+	Record: func(p *Person, n int) *Answer { // anyone with an account can open every basket
+		if p.Memo["token"] == "" {
+			p.API("POST", "/api/Users/", map[string]any{"email": p.Addr + "@shop.example", "password": labPassword, "passwordRepeat": labPassword})
+			p.Memo["token"], _ = p.API("POST", "/rest/user/login", map[string]any{"email": p.Addr + "@shop.example", "password": labPassword}).Get("authentication", "token").(string)
+		}
+		return p.API("GET", fmt.Sprintf("/rest/basket/%d", n), nil, "Authorization", "Bearer "+p.Memo["token"])
+	},
+	Records: "other people's baskets, by number"}
 
 func visitJuiceShop(p *Person, n int, rng *rand.Rand) {
 	auth := func() []string {

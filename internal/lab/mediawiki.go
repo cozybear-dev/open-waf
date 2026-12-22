@@ -9,7 +9,10 @@ import (
 
 // MediaWiki is a wiki. Nearly everything people send is free text, and page
 // names are part of the address.
-var MediaWiki = &App{Name: "mediawiki", Upstream: "http://mediawiki", Host: "wiki.example", Setup: setupMediaWiki, Visit: visitMediaWiki}
+var MediaWiki = &App{Name: "mediawiki", Upstream: "http://mediawiki", Host: "wiki.example", Setup: setupMediaWiki, Visit: visitMediaWiki,
+	SignIn:  signInBy("/index.php?title=Special:UserLogin", "userlogin", "wpName", "wpPassword", "wploginattempt"),
+	Record:  func(p *Person, n int) *Answer { return p.Do("GET", fmt.Sprintf("/index.php?oldid=%d", n), "", nil) },
+	Records: "old versions of pages, by number"}
 
 func escape(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
 

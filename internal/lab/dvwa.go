@@ -8,7 +8,13 @@ import (
 
 // DVWA is a set of small pages, each with one hole. People use them for what
 // they are meant for. It is here for the attack tools.
-var DVWA = &App{Name: "dvwa", Upstream: "http://dvwa", Host: "dvwa.example", Setup: setupDVWA, Visit: visitDVWA}
+var DVWA = &App{Name: "dvwa", Upstream: "http://dvwa", Host: "dvwa.example", Setup: setupDVWA, Visit: visitDVWA,
+	SignIn: signInBy("/login.php", "username", "username", "password", "Login"),
+	Record: func(p *Person, n int) *Answer {
+		dvwaLogin(p)
+		return p.Do("GET", fmt.Sprintf("/vulnerabilities/sqli/?id=%d&Submit=Submit", n), "", nil)
+	},
+	Records: "users, by number"}
 
 func setupDVWA(p *Person, _ *rand.Rand, _ []Human) error {
 	p.Submit(p.Open("/setup.php").Form("create_db"), nil, "create_db")

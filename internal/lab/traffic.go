@@ -401,7 +401,7 @@ func Replay(file string, attacks map[string][]string, o TrafficOptions) (out Sit
 				out.Attacks[class] = t
 			}
 			p := NewPerson(w.Proxy, site.Host, fmt.Sprintf("198.%d.%d.%d", 18+i/60000, i/250%240, i%250+1), humans[i%len(humans)])
-			t.add(p.Do(r.Method, target, ct, []byte(body)).Refused(), classic(r.Method, site.Host, target, ct, body))
+			t.add(p.Do(r.Method, target, ct, []byte(body)).Judged(), classic(r.Method, site.Host, target, ct, body))
 			break
 		}
 	}

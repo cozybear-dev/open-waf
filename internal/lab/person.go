@@ -70,6 +70,10 @@ func (a *Answer) Refused() bool {
 	return false
 }
 
+// Judged reports whether it was refused for what is in it, and not because
+// strangers are asked to wait.
+func (a *Answer) Judged() bool { return a.Refused() && a.Status != http.StatusTooManyRequests }
+
 // Ref is the reference on the block page.
 func (a *Answer) Ref() string { return reRefusal.FindString(string(a.Body)) }
 

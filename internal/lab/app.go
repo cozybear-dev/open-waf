@@ -33,6 +33,11 @@ type App struct {
 	// Visit is what one person does in one go. n is their number; it says what
 	// kind of visitor they are. Newcomers have number -1.
 	Visit func(p *Person, n int, rng *rand.Rand)
+	// SignIn tries a password once.
+	SignIn func(p *Person, user, password string) *Answer
+	// Record opens one of many things that have a number. Records says which.
+	Record  func(p *Person, n int) *Answer
+	Records string
 }
 
 var Apps = []*App{WordPress, MediaWiki, Gitea, JuiceShop, DVWA}
@@ -60,6 +65,7 @@ type AppResult struct {
 	Hit      int               `json:"hit"`     // and how many of them were refused something
 	Attacks  map[string]*Tally `json:"attacks"` // each by someone new, by what the rule for the field is
 	Persist  []Persistent      `json:"persistent"`
+	Quiet    *Quiet            `json:"quiet,omitempty"`
 	Rules    map[string]int    `json:"rules"`
 	Reasons  []Reason          `json:"reasons,omitempty"`
 	Seconds  float64           `json:"seconds"`
@@ -229,7 +235,7 @@ func (a *App) Run(o AppOptions) (out AppResult) {
 		}
 		p := NewPerson(w.Proxy, a.Host, fmt.Sprintf("198.%d.%d.%d", 18+i/60000, i/250%240, i%250+1), humans[i%len(humans)])
 		ct := r.Headers["content-type"]
-		out.Attacks[class].add(p.Do(r.Method, r.URL, ct, []byte(r.Data)).Refused(), classic(r.Method, a.Host, r.URL, ct, r.Data))
+		out.Attacks[class].add(p.Do(r.Method, r.URL, ct, []byte(r.Data)).Judged(), classic(r.Method, a.Host, r.URL, ct, r.Data))
 	}
 	for i := range 20 {
 		p := NewPerson(w.Proxy, a.Host, fmt.Sprintf("203.0.113.%d", i+1), humans[i])
@@ -250,6 +256,8 @@ func (a *App) Run(o AppOptions) (out AppResult) {
 		}
 		out.Persist = append(out.Persist, x)
 	}
+	q := a.quiet(w, humans)
+	out.Quiet = &q
 	out.Seconds = time.Since(began).Seconds()
 	return out
 }

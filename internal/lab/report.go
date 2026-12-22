@@ -184,6 +184,23 @@ func Report(dir string) ([]byte, error) {
 		p("**Attackers who keep trying from one address:** %d of %d were blocked altogether, half of them within %d requests. Of 200 attacks each, half of them got %s past openwaf.\n", persistent-never, persistent, median(stopped), most)
 	}
 
+	if slices.ContainsFunc(apps, func(a AppResult) bool { return a.Quiet != nil }) {
+		p("## Attackers who send nothing odd\n")
+		p("Twenty addresses take turns, one request a second each, until all of them are blocked. First they try a list of 10,000 leaked passwords, then they open one record after another. Someone else looks in the source of a page, and someone uses the password from `/.env`, which openwaf made up.\n")
+		p("| App | Passwords tried | Records opened | Followed the comment in the page | Used the made-up password |\n|---|---|---|---|---|")
+		blocked := map[bool]string{true: "blocked", false: "**not blocked**"}
+		for _, a := range apps {
+			if q := a.Quiet; q != nil {
+				secret := "**not blocked**"
+				if q.Secret {
+					secret = "blocked, and so was whoever fetched it"
+				}
+				p("| %s | %d | %d (%s) | %s | %s |", called(a.App), q.Passwords, q.Things, q.Page, blocked[q.Source], secret)
+			}
+		}
+		p("")
+	}
+
 	if len(tools) > 0 {
 		find := func(tool, target, way, via string) *ToolResult {
 			for _, l := range tools {

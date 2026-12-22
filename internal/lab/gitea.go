@@ -9,7 +9,12 @@ import (
 
 // Gitea hosts code. File names are part of the address, and people paste code
 // into issues.
-var Gitea = &App{Name: "gitea", Upstream: "http://gitea:3000", Host: "git.example", Setup: setupGitea, Visit: visitGitea}
+var Gitea = &App{Name: "gitea", Upstream: "http://gitea:3000", Host: "git.example", Setup: setupGitea, Visit: visitGitea,
+	SignIn: signInBy("/user/login", "password", "user_name", "password", ""),
+	Record: func(p *Person, n int) *Answer {
+		return p.API("GET", fmt.Sprintf("/api/v1/repos/chief/%s/issues/%d", repos[n%len(repos)], n/len(repos)+1), nil)
+	},
+	Records: "issues through the API, by number"}
 
 var repos = []string{"web-shop", "libparse", "docs", "infra.tools"}
 
