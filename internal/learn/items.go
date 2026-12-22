@@ -24,33 +24,42 @@ type items struct {
 }
 
 func (d *digest) opened(e *events.Event, ci int) {
-	if e.Items == nil || e.Items.N < 1 || e.Stage > 1 {
+	if e.Stage > 1 {
 		return
 	}
-	it := d.Items[e.Items.Page]
-	if it == nil {
-		if len(d.Items) >= maxItemPages {
-			for name, x := range d.Items { // one stranger's invention, perhaps
-				if len(x.Own) == 1 {
-					delete(d.Items, name)
-					break
-				}
-			}
-			if len(d.Items) >= maxItemPages {
-				return
-			}
+	for _, x := range e.Items {
+		if x.N < 1 {
+			continue
 		}
-		it = &items{Own: map[int]int{}, All: map[string]int{}}
-		d.Items[e.Items.Page] = it
+		it := d.Items[x.Page]
+		if it == nil {
+			if len(d.Items) >= maxItemPages && !d.makeItemRoom() {
+				continue
+			}
+			it = &items{Own: map[int]int{}, All: map[string]int{}}
+			d.Items[x.Page] = it
+		}
+		it.Own[ci] = max(it.Own[ci], x.N)
+		all := x.All
+		if e.Client == e.Addr {
+			all = x.N
+		}
+		if all >= heavyUse {
+			it.All[e.Addr] = max(it.All[e.Addr], all)
+		}
 	}
-	it.Own[ci] = max(it.Own[ci], e.Items.N)
-	all := e.Items.All
-	if e.Client == e.Addr {
-		all = e.Items.N
+}
+
+// makeItemRoom drops a page that only one visitor has been to: an invention,
+// perhaps.
+func (d *digest) makeItemRoom() bool {
+	for name, x := range d.Items {
+		if len(x.Own) == 1 {
+			delete(d.Items, name)
+			return true
+		}
 	}
-	if all >= heavyUse {
-		it.All[e.Addr] = max(it.All[e.Addr], all)
-	}
+	return false
 }
 
 // Use is how much of a page visitors go through in an hour.
@@ -73,26 +82,6 @@ func (u *Use) Normal(need int) int {
 	return all[len(all)-1-min(need-1, len(all)/4)]
 }
 
-// Pool takes several pages together, each visitor with the page they use most.
-func (w *Window) Pool(pages []string) *Use {
-	all := &Use{most: map[uint64]int{}}
-	for _, page := range pages {
-		u := w.Items[page]
-		for net, ids := range u.Who.nets {
-			for _, id := range ids {
-				if p := w.people[id]; p != nil && p.Net == net {
-					all.Who.add(p, u.Who.first, u.Who.last)
-				}
-			}
-		}
-		for net, n := range u.most {
-			all.most[net] = max(all.most[net], n)
-		}
-		all.sum, all.n = all.sum+u.sum, all.n+u.n
-	}
-	return all
-}
-
 // Mean is what an ordinary visitor opens.
 func (u *Use) Mean() float64 {
 	if u.n == 0 {
@@ -106,7 +95,7 @@ func (u *Use) Days() float64 { return u.Who.last.Sub(u.Who.first).Hours() / 24 }
 
 func (w *Window) use(d *digest, people []*Person, loose policy.Collapser, teaches bool) {
 	for page, it := range d.Items {
-		if page != policy.Missing {
+		if page != policy.Missing && page != policy.Other {
 			page = loose.Apply(page)
 		}
 		u := w.Items[page]
@@ -130,7 +119,11 @@ func (w *Window) use(d *digest, people []*Person, loose policy.Collapser, teache
 				continue
 			}
 			if n >= heavyUse && p.Est {
-				heavy(d.Clients[ci].Key, n)
+				key := d.Clients[ci].Key
+				if strings.HasPrefix(key, "t_") { // programs change those all the time
+					key = d.Clients[ci].Addr
+				}
+				heavy(key, n)
 			}
 			if !teaches {
 				continue

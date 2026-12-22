@@ -545,7 +545,7 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 			pr.Out.Header.Del("Accept-Encoding")
 		}
 	}
-	if c != nil && c.signIn != nil {
+	if c != nil && c.signIn != nil && !c.signIn.basic {
 		pr.Out.Header.Del("Accept-Encoding") // the page that comes back says how it went
 	}
 	if c != nil && (c.bait != "" || p.isRobots(pr.In)) {

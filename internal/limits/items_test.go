@@ -14,12 +14,9 @@ var orders = policy.Items{Max: 25, Mean: 3, Own: map[string]int{"c_boss": 500, "
 // open returns how many of the items 1 to n a visitor gets to see.
 func open(s *Items, l policy.Items, v Visitor, from, n int, now time.Time) (seen int) {
 	for i := range n {
-		c := s.Look(v, "/orders/{int}", uint64(from+i), now)
-		if over, _ := Over(l, v, c); over && c.New {
-			continue
+		if _, ok := s.Take(v, "/orders/{int}", uint64(from+i), now, func(c Count) bool { over, _ := Over(l, v, c); return over }); ok {
+			seen++
 		}
-		s.Add(v, "/orders/{int}", uint64(from+i), now)
-		seen++
 	}
 	return
 }
@@ -33,7 +30,7 @@ func TestHowManyOneGets(t *testing.T) {
 		"without cookies": {Visitor{Key: "a_1", Addr: "a_1"}, 25},
 		"regular":         {Visitor{Key: "c_old", Addr: "a_1", Cookie: true, Regular: true}, 100},
 		"program":         {Visitor{Key: "a_1", Addr: "a_1", Regular: true}, 100},
-		"needs more":      {Visitor{Key: "c_boss", Addr: "a_1", Cookie: true, Regular: true}, 500},
+		"needs more":      {Visitor{Key: "c_boss", Addr: "a_1", Cookie: true, Regular: true, Alone: true}, 500},
 	} {
 		s := NewItems()
 		if got := open(s, orders, c.v, 0, 1000, t0); got != c.want {
@@ -57,7 +54,7 @@ func TestNewCookieEachTime(t *testing.T) {
 		v := Visitor{Key: fmt.Sprint("c_", n), Addr: "a_1", Cookie: true}
 		seen += open(s, orders, v, n*10, 10, t0)
 	}
-	if seen > 25+3*3*100 {
+	if seen > 25+12*100 {
 		t.Errorf("%d items with 400 cookies", seen)
 	}
 	s, seen = NewItems(), 0
@@ -101,11 +98,11 @@ func TestHowFarItCounts(t *testing.T) {
 	}{
 		"newcomer":                {Visitor{Key: "c_1", Addr: "a_1", Cookie: true}, Count{Own: 26, All: 26}, true, 4},
 		"regular":                 {Visitor{Key: "c_1", Addr: "a_1", Cookie: true, Regular: true}, Count{Own: 101}, true, 1},
-		"regular with neighbours": {Visitor{Key: "c_1", Addr: "a_1", Cookie: true, Regular: true}, Count{Own: 1, All: 9999}, false, 0},
+		"regular with neighbours": {Visitor{Key: "c_1", Addr: "a_1", Cookie: true, Regular: true}, Count{Own: 1, All: 9999, People: 400}, false, 0},
 		"no cookies":              {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 26}, true, 4},
-		"many people":             {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 300, People: 20}, true, 2},
+		"many people":             {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 400, People: 20}, true, 2},
 		"room for people":         {Visitor{Key: "a_1", Addr: "a_1"}, Count{All: 200, People: 20}, false, 0},
-		"known address":           {Visitor{Key: "a_carrier", Addr: "a_carrier"}, Count{All: 899}, false, 0},
+		"known address":           {Visitor{Key: "a_carrier", Addr: "a_carrier", Alone: true}, Count{Own: 899}, false, 0},
 	} {
 		if over, upTo := Over(orders, c.v, c.c); over != c.over || upTo != c.upTo {
 			t.Errorf("%s: %t %d", name, over, upTo)
@@ -121,16 +118,129 @@ func TestItemsForgetsAndStaysSmall(t *testing.T) {
 	for n := range 30_000 {
 		s.Add(Visitor{Key: "a", Addr: "a"}, fmt.Sprint(n), 1, t0.Add(2*time.Hour))
 	}
-	if len(s.who) > 100 || s.all > 1000 {
-		t.Errorf("%d visitors and %d items remembered long after", len(s.who), s.all)
+	if len(s.who) > 100 || s.units > 10_000 {
+		t.Errorf("%d visitors and %d items remembered long after", len(s.who), s.units)
 	}
 	n := 0
 	for _, x := range s.who {
 		for _, o := range x.pages {
 			n += len(o.cur) + len(o.prev)
 		}
+		for name := range x.pages {
+			n += cost(name)
+		}
+		n += subjectCost
 	}
-	if n != s.all {
-		t.Errorf("says %d, holds %d", s.all, n)
+	if n != s.units {
+		t.Errorf("says %d, holds %d", s.units, n)
+	}
+}
+
+func TestSchoolReads(t *testing.T) {
+	s, l, rng := NewItems(), policy.Items{Max: 25, Mean: 1.2}, rand.New(rand.NewPCG(3, 4))
+	for n := range 180 { // thirty pupils read six articles each
+		v := Visitor{Key: fmt.Sprint("c_", n%30), Addr: "a_school", Cookie: true}
+		if open(s, l, v, rng.IntN(1000), 1, t0.Add(time.Duration(n)*5*time.Second)) == 0 {
+			t.Fatalf("article %d refused", n)
+		}
+	}
+}
+
+// A stock of old cookies helps, but not without end. An office has its room.
+func TestManyRegularsAtOneAddress(t *testing.T) {
+	s, seen := NewItems(), 0
+	for n := range 60 {
+		seen += open(s, orders, Visitor{Key: fmt.Sprint("c_", n), Addr: "a_1", Cookie: true, Regular: true}, n*1000, 100, t0)
+	}
+	if seen > 64*25 {
+		t.Errorf("60 old cookies got %d", seen)
+	}
+	s = NewItems()
+	for n := range 200 * 15 { // two hundred people, fifteen orders each
+		v := Visitor{Key: fmt.Sprint("c_", n%200), Addr: "a_office", Cookie: true, Regular: true}
+		if open(s, orders, v, n, 1, t0.Add(time.Duration(n)*time.Second)) == 0 {
+			t.Fatalf("order %d refused", n)
+		}
+	}
+}
+
+func TestOffences(t *testing.T) {
+	s, v, n := NewItems(), Visitor{Key: "a_1", Addr: "a_1"}, 0
+	count := func(page string, item int, at time.Duration) {
+		if s.Offence(v, page, uint64(item), t0.Add(at)) {
+			n++
+		}
+	}
+	for i := range 40 { // one page view
+		count("/api/thing/{int}", i, time.Duration(i)*20*time.Millisecond)
+	}
+	for i := range 12 { // and the same page again, impatiently
+		count("/api/thing/{int}", 3, time.Duration(20+20*i)*time.Second)
+	}
+	if n != 1 {
+		t.Errorf("%d offences for one page", n)
+	}
+	n = 0
+	for i := range 120 {
+		count("/api/thing/{int}", 100+i, 10*time.Minute+time.Duration(i)*time.Second)
+	}
+	if n != 12 {
+		t.Errorf("%d offences in two minutes of going on", n)
+	}
+	n = 0
+	for i := range 100 {
+		count(policy.Missing, i, 15*time.Minute+time.Duration(i)*time.Millisecond)
+	}
+	if n < 10 {
+		t.Errorf("%d offences for a hundred guesses in a row", n)
+	}
+}
+
+func TestTakenBack(t *testing.T) {
+	s, v := NewItems(), Visitor{Key: "c_1", Addr: "a_1", Cookie: true}
+	for i := range 50 {
+		s.Add(v, "p", uint64(i%5), t0.Add(time.Duration(i)*time.Minute))
+		s.Drop(v, "p", uint64(i%5), t0.Add(time.Duration(i)*time.Minute))
+	}
+	if c := s.Look(v, "p", 99, t0.Add(50*time.Minute)); c.Own > 6 || c.All > 6 {
+		t.Errorf("%+v", c)
+	}
+	s.Add(v, "p", 7, t0.Add(50*time.Minute))
+	s.Drop(v, "p", 7, t0.Add(50*time.Minute))
+	if c := s.Look(v, "p", 7, t0.Add(50*time.Minute)); !c.New {
+		t.Error("still counted")
+	}
+}
+
+func TestHowLongToWait(t *testing.T) {
+	s, v := NewItems(), Visitor{Key: "a_1", Addr: "a_1"}
+	open(s, orders, v, 0, 25, t0.Add(5*time.Minute))
+	at := t0.Add(6 * time.Minute)
+	w := s.Look(v, "/orders/{int}", 999, at).Wait
+	if open(s, orders, v, 500, 1, at.Add(w-time.Second)) != 0 || open(s, orders, v, 600, 1, at.Add(w+time.Second)) != 1 {
+		t.Errorf("%v isn't how long it takes", w)
+	}
+}
+
+func BenchmarkAfterAFlood(b *testing.B) {
+	s := NewItems()
+	for n := range 200_000 {
+		s.Add(Visitor{Key: "a", Addr: fmt.Sprint(n)}, "p", 1, t0)
+	}
+	for n := range 400_000 {
+		s.Add(Visitor{Key: "a", Addr: "a"}, "p", uint64(n%9), t0.Add(3*time.Hour))
+	}
+	b.ResetTimer()
+	for n := range b.N {
+		s.Add(Visitor{Key: "a", Addr: fmt.Sprint(n % 2)}, "p", uint64(n%9), t0.Add(3*time.Hour))
+	}
+}
+
+// Someone who goes through hundreds a day doesn't use up a colleague's room.
+func TestColleagueOfSomeoneBusy(t *testing.T) {
+	s := NewItems()
+	open(s, orders, Visitor{Key: "c_boss", Addr: "a_1", Cookie: true, Regular: true, Alone: true}, 0, 500, t0)
+	if got := open(s, orders, Visitor{Key: "c_2", Addr: "a_1", Cookie: true, Regular: true}, 1000, 40, t0); got != 40 {
+		t.Errorf("%d of 40", got)
 	}
 }

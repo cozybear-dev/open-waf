@@ -1,6 +1,7 @@
 package limits
 
 import (
+	"maps"
 	"sync"
 	"time"
 
@@ -12,29 +13,48 @@ import (
 
 const (
 	half         = 30 * time.Minute
-	maxItems     = 11_000    // counted for one visitor on one page
-	maxAll       = 3_000_000 // held in memory
-	maxItemPages = 100       // for one visitor
-	maxPeople    = 100       // newcomers at one address who make room for more
+	maxItems     = 11_000 // counted for one visitor on one page
+	maxItemPages = 100    // for one visitor
+
+	// Memory is counted in units of 16 bytes, more or less.
+	maxUnits    = 6_000_000
+	subjectCost = 25
+	pageCost    = 40
+
+	maxNewcomers = 100  // at one address, who make room for more
+	maxRegulars  = 1000 // the same for regulars
+
+	pause  = 10 * time.Second // offences closer together than this are one
+	volume = 10               // but this many missing ones count again
 
 	// RegularShare is how much further regulars may go than others.
 	RegularShare = 4
 )
 
-// Visitor is who opens something. Regulars and those with a cookie are counted
-// by themselves. The rest, and newcomers with a cookie too, count together with
-// everyone at their address.
+// Visitor is who opens something. Those with a cookie are counted by themselves
+// and, together with all others like them, by their address. The rest is only
+// counted by address.
 type Visitor struct {
 	Key, Addr       string
 	Regular, Cookie bool
+	Alone           bool // has room of their own, and takes none from the others at the address
+}
+
+// group is where a visitor is counted together with others.
+func (v Visitor) group() string {
+	if v.Cookie && v.Regular {
+		return "r|" + v.Addr
+	}
+	return v.Addr
 }
 
 // Count is how many different items a visitor has opened on a page within the
-// last hour or half hour, and everyone new at the same address together.
+// last hour or half hour, and all others like them at the same address.
 type Count struct {
 	Own, All int
-	People   int  // newcomers with a cookie among those
-	New      bool // the visitor hadn't opened this one
+	People   int           // with a cookie among those
+	New      bool          // the visitor hadn't opened this one
+	Wait     time.Duration // until some of it is forgotten
 }
 
 type opened struct {
@@ -44,14 +64,17 @@ type opened struct {
 }
 
 type subject struct {
-	at    int64
-	pages map[string]*opened
+	at      int64
+	pages   map[string]*opened
+	offence time.Time // the last one that counted
+	since   int       // offences after that
 }
 
 type Items struct {
-	mu  sync.Mutex
-	who map[string]*subject
-	all int
+	mu    sync.Mutex
+	who   map[string]*subject
+	units int
+	most  int // size of who at its largest since it was made
 }
 
 func NewItems() *Items { return &Items{who: map[string]*subject{}} }
@@ -71,10 +94,10 @@ func (s *Items) roll(o *opened, at int64) {
 	case 0:
 		return
 	case 1:
-		s.all -= len(o.prev)
+		s.units -= len(o.prev)
 		o.prev, o.old = o.cur, len(o.cur)
 	default:
-		s.all -= len(o.prev) + len(o.cur)
+		s.units -= len(o.prev) + len(o.cur)
 		o.prev, o.old = nil, 0
 	}
 	o.at, o.cur = at, map[uint64]struct{}{}
@@ -89,24 +112,34 @@ func (s *Items) find(who, page string, at int64) *opened {
 	return x.pages[page]
 }
 
-func (s *Items) add(who, page string, item uint64, at int64) *opened {
+func (s *Items) subject(who string, at int64) *subject {
 	x := s.who[who]
 	if x == nil {
 		x = &subject{pages: map[string]*opened{}}
 		s.who[who] = x
+		s.units += subjectCost
+		s.most = max(s.most, len(s.who))
 	}
 	x.at = at
+	return x
+}
+
+func cost(page string) int { return pageCost + len(page)/16 }
+
+func (s *Items) add(who, page string, item uint64, at int64) {
+	x := s.subject(who, at)
 	o := x.pages[page]
 	if o == nil {
 		if len(x.pages) >= maxItemPages {
 			for name, old := range x.pages {
-				s.all -= len(old.cur) + len(old.prev)
+				s.units -= len(old.cur) + len(old.prev) + cost(name)
 				delete(x.pages, name)
 				break
 			}
 		}
 		o = &opened{at: at, cur: map[uint64]struct{}{}}
 		x.pages[page] = o
+		s.units += cost(page)
 	}
 	s.roll(o, at)
 	if _, ok := o.cur[item]; !ok && o.count() < maxItems {
@@ -114,66 +147,139 @@ func (s *Items) add(who, page string, item uint64, at int64) *opened {
 			o.old--
 		}
 		o.cur[item] = struct{}{}
-		s.all++
+		s.units++
 	}
-	return o
 }
 
-// newcomers is where the cookies at an address are counted.
-const newcomers = "\x00people"
+func (s *Items) remove(who, page string, item uint64, at int64) {
+	o := s.find(who, page, at)
+	if o == nil {
+		return
+	}
+	if _, ok := o.cur[item]; ok {
+		delete(o.cur, item)
+		s.units--
+		if _, before := o.prev[item]; before {
+			o.old++
+		}
+	}
+}
 
-// Look says how a visitor would stand after opening an item.
-func (s *Items) Look(v Visitor, page string, item uint64, now time.Time) (c Count) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// people is where the cookies at an address are counted.
+const people = "\x00people"
+
+func (s *Items) look(v Visitor, page string, item uint64, now time.Time) (c Count) {
 	at := now.UnixNano() / int64(half)
+	left := time.Duration(int64(half) - now.UnixNano()%int64(half))
 	one := func(who string) (int, bool) {
 		o := s.find(who, page, at)
 		if o == nil {
 			return 1, true
+		}
+		if o.old == 0 {
+			c.Wait = max(c.Wait, left+half)
+		} else {
+			c.Wait = max(c.Wait, left)
 		}
 		if o.has(item) {
 			return o.count(), false
 		}
 		return o.count() + 1, true
 	}
+	if v.Alone {
+		c.Own, c.New = one(v.Key)
+		return c
+	}
+	c.All, c.New = one(v.group())
 	if v.Cookie {
 		c.Own, c.New = one(v.Key)
 	}
-	if !v.Cookie || !v.Regular {
-		all, isNew := one(v.Addr)
-		c.All = all
-		if !v.Cookie {
-			c.New = isNew
-		}
-		if o := s.find(v.Addr, newcomers, at); o != nil {
-			c.People = min(maxPeople, o.count())
-		}
+	if o := s.find(v.group(), people, at); o != nil {
+		c.People = o.count()
 	}
 	return c
 }
 
+// Look says how a visitor would stand after opening an item.
+func (s *Items) Look(v Visitor, page string, item uint64, now time.Time) Count {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.look(v, page, item, now)
+}
+
+// Take counts an item for a visitor, unless it is new to them and over the limit.
+// Both happen at once, so sending many requests at the same time gains nothing.
+func (s *Items) Take(v Visitor, page string, item uint64, now time.Time, over func(Count) bool) (c Count, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c = s.look(v, page, item, now)
+	if c.New && over(c) {
+		return c, false
+	}
+	s.put(v, page, item, now)
+	return c, true
+}
+
 // Add notes that a visitor has opened an item.
-func (s *Items) Add(v Visitor, page string, item uint64, now time.Time) {
+func (s *Items) Add(v Visitor, page string, item uint64, now time.Time) Count {
+	c, _ := s.Take(v, page, item, now, func(Count) bool { return false })
+	return c
+}
+
+func (s *Items) put(v Visitor, page string, item uint64, now time.Time) {
+	at := now.UnixNano() / int64(half)
+	defer s.tidy(at)
+	if v.Alone {
+		s.add(v.Key, page, item, at)
+		return
+	}
+	s.add(v.group(), page, item, at)
+	if v.Cookie {
+		s.add(v.Key, page, item, at)
+		most := maxNewcomers
+		if v.Regular {
+			most = maxRegulars
+		}
+		var h uint64
+		for _, b := range []byte(v.Key) { // it is a hash already
+			h = h*1099511628211 + uint64(b)
+		}
+		if o := s.find(v.group(), people, at); o == nil || o.has(h) || o.count() < most {
+			s.add(v.group(), people, h, at)
+		}
+	}
+}
+
+// Drop takes back an item that the app didn't show after all.
+func (s *Items) Drop(v Visitor, page string, item uint64, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at := now.UnixNano() / int64(half)
-	if v.Cookie {
-		s.add(v.Key, page, item, at)
+	s.remove(v.group(), page, item, at)
+	if v.Cookie || v.Alone {
+		s.remove(v.Key, page, item, at)
 	}
-	if !v.Cookie || !v.Regular {
-		s.add(v.Addr, page, item, at)
-		if v.Cookie {
-			var h uint64
-			for _, b := range []byte(v.Key) { // it is a hash already
-				h = h*1099511628211 + uint64(b)
-			}
-			if o := s.find(v.Addr, newcomers, at); o == nil || o.count() < maxPeople {
-				s.add(v.Addr, newcomers, h, at)
-			}
-		}
+}
+
+// Offence reports whether going over a limit counts against a visitor this time.
+// Asking for the same again doesn't, and a page that asks for forty things at
+// once does so once.
+func (s *Items) Offence(v Visitor, page string, item uint64, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := now.UnixNano() / int64(half)
+	refused := "\x00over " + page
+	if o := s.find(v.group(), refused, at); o != nil && o.has(item) {
+		return false
 	}
-	s.tidy(at)
+	s.add(v.group(), refused, item, at)
+	x := s.subject(v.group(), at)
+	x.since++
+	if now.Sub(x.offence) < pause && !(page == policy.Missing && x.since >= volume) {
+		return false
+	}
+	x.offence, x.since = now, 0
+	return true
 }
 
 // tidy drops a few who are gone, and if memory is full, whoever was there least
@@ -190,15 +296,22 @@ func (s *Items) tidy(at int64) {
 			break
 		}
 	}
-	if s.all > maxAll && name != "" {
+	if s.units > maxUnits && name != "" {
 		s.drop(name)
+	}
+	// Looking for the few that are left in a map that was large takes long.
+	if s.most > 1000 && len(s.who) < s.most/4 {
+		fresh := make(map[string]*subject, len(s.who))
+		maps.Copy(fresh, s.who)
+		s.who, s.most = fresh, len(fresh)
 	}
 }
 
 func (s *Items) drop(who string) {
-	for _, o := range s.who[who].pages {
-		s.all -= len(o.cur) + len(o.prev)
+	for name, o := range s.who[who].pages {
+		s.units -= len(o.cur) + len(o.prev) + cost(name)
 	}
+	s.units -= subjectCost
 	delete(s.who, who)
 }
 
@@ -209,18 +322,24 @@ func Over(l policy.Items, v Visitor, c Count) (over bool, upTo int) {
 	if v.Regular {
 		most, upTo = RegularShare*l.Max, 1
 	}
-	if v.Cookie {
+	if v.Alone {
 		if c.Own > max(most, l.Own[v.Key]) {
 			return true, upTo
 		}
-		if v.Regular {
-			return false, 0
-		}
+		return false, 0
 	}
-	// Everyone new at an address counts together, or an attacker would throw
-	// away the cookie each time. The more people come back with theirs, the more
-	// room there is: this may be an office or a mobile network.
-	if c.All > max(most+int(3*l.Mean*float64(c.People)), l.Own[v.Addr]) {
+	if v.Cookie && c.Own > most {
+		return true, upTo
+	}
+	// All at an address count together too, or an attacker would throw away the
+	// cookie each time, or keep a stock of old ones. Each person who comes back
+	// makes room for what one normally opens and more: this may be a school, an
+	// office or a mobile network.
+	room := c.People * max(int(3*l.Mean), l.Max/2)
+	if v.Regular && v.Cookie {
+		room = c.People * l.Max
+	}
+	if c.All > max(most+room, l.Own[v.Addr]) {
 		if c.People >= 10 {
 			upTo = min(upTo, 2)
 		}

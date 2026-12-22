@@ -37,7 +37,7 @@ type Event struct {
 	Points  int       `json:"points,omitempty"`
 	Foreign bool      `json:"fr,omitempty"` // refused on a second opinion, but maybe sent by another website
 
-	Items *Items `json:"it,omitempty"`
+	Items []Items `json:"it,omitempty"`
 
 	Mis    []policy.Mismatch `json:"mis,omitempty"` // how it differed from the baseline
 	Policy int               `json:"policy"`
@@ -46,7 +46,7 @@ type Event struct {
 // Items is how many different things a visitor had opened by then on a page, in
 // about an hour.
 type Items struct {
-	Page string `json:"p"` // or policy.Missing
+	Page string `json:"p"` // or policy.Missing, or policy.Other for all pages without a limit of their own
 	N    int    `json:"n"`
 	All  int    `json:"a,omitempty"` // with everyone else who is new at the address
 }

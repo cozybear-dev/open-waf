@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -9,6 +11,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +71,18 @@ func signInApp(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/register":
 		w.WriteHeader(http.StatusUnprocessableEntity)
+	case "/portal": // signs in for another website
+		to("https://portal.example/login/cas?ticket=ST-1", "/portal?error=1")
+	case "/my-account": // like many web shops
+		if ok {
+			http.Redirect(w, r, "/my-account", http.StatusFound)
+			return
+		}
+		h.Set("Content-Type", "text/html")
+		io.WriteString(w, loginPage)
+	case "/users/new": // for staff; asks for the next one
+		h.Set("Content-Type", "text/html")
+		io.WriteString(w, "Added. "+loginPage)
 	default:
 		io.WriteString(w, "ok")
 	}
@@ -91,12 +107,14 @@ func login(p *Proxy, at, addr, user, pass string, hdr ...string) (status int, bo
 	return w.Code, w.Body.String()
 }
 
-var signInPages = []string{"/form", "/page", "/login", "/session", "/embedded", "/api/login", "/basic"}
+var signInPages = []string{"/form", "/page", "/login", "/session", "/embedded", "/api/login", "/basic", "/portal", "/my-account"}
 
 func TestStuffingIsStopped(t *testing.T) {
 	t.Parallel()
 	for _, at := range signInPages {
 		p, c := setup(t, signInApp, quiet)
+		login(p, at, visitor, "ann", "typo") // so that we know what this page does
+		login(p, at, visitor, "ann", "right")
 		tries := 0
 		for n := range 30 {
 			if code, _ := login(p, at, attacker, fmt.Sprint("victim", n), "guess"); code == 403 {
@@ -318,11 +336,11 @@ func TestHarvestingIsStopped(t *testing.T) {
 			hdr = []string{"Cookie", cookies(p, attacker)}
 		}
 		codes := map[int]int{}
-		for n := range 100 {
+		for n := range 200 {
 			codes[do(p, "GET", c.address(n), attacker, "", hdr...).Code]++
 			k.advance(time.Second)
 		}
-		if codes[200] != 25 || codes[429] > 13 || stageOf(p, attacker) != 4 {
+		if codes[200] != 25 || codes[429] > 130 || stageOf(p, attacker) != 4 {
 			t.Errorf("%s: %v, stage %d", name, codes, stageOf(p, attacker))
 		}
 	}
@@ -337,14 +355,14 @@ func TestEnumerationIsStopped(t *testing.T) {
 	} {
 		p, k := limited(t, shopWithOrders)
 		tries := 0
-		for n := range 100 {
+		for n := range 300 {
 			if do(p, "GET", address(n), attacker, "").Code == 403 && stageOf(p, attacker) == 4 {
 				break
 			}
 			tries++
 			k.advance(time.Second)
 		}
-		if tries < 20 || tries > 35 {
+		if tries < 20 || tries > 150 {
 			t.Errorf("%s: %d tries", name, tries)
 		}
 	}
@@ -425,8 +443,10 @@ func TestWatchingLimitsNobody(t *testing.T) {
 	}
 	counted, held := 0, 0
 	for _, e := range logged(t, p) {
-		if e.Items != nil && e.Items.Page == "/orders/{int}" {
-			counted = max(counted, e.Items.N)
+		for _, x := range e.Items {
+			if x.Page == "/orders/{int}" {
+				counted = max(counted, x.N)
+			}
 		}
 		if e.Action == "limit" && e.Watched {
 			held++
@@ -453,4 +473,193 @@ func TestPagesWithoutALimitOfTheirOwn(t *testing.T) {
 	if codes["/orders/"][200] != 25 || codes["/product?id="][200] != 60 {
 		t.Errorf("%v", codes)
 	}
+}
+
+func TestPageThatAsksForTheNextOne(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, signInApp, quiet)
+	for n := range 60 {
+		if code, _ := login(p, "/users/new", visitor, fmt.Sprint("colleague", n), "first-password"); code != 200 {
+			t.Fatalf("user %d: %d", n, code)
+		}
+		c.advance(10 * time.Second)
+	}
+}
+
+// Another website can make a visitor's browser send anything, many times over.
+func TestSentByAnotherWebsite(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login" {
+			signInApp(w, r)
+			return
+		}
+		shopWithOrders(w, r)
+	})
+	login(p, "/login", "198.51.100.3", "ann", "right")
+	foreign := []string{"Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "empty"}
+	for n := range 100 {
+		do(p, "GET", fmt.Sprint("/nothing/", n), visitor, "", foreign...)
+		do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", foreign...)
+		login(p, "/login", visitor, fmt.Sprint("u", n), "x", "Origin", "http://evil.test")
+		c.advance(3 * time.Second)
+	}
+	if s := stageOf(p, visitor); s != 0 {
+		t.Errorf("stage %d", s)
+	}
+	if code := do(p, "GET", "/orders/4001", visitor, "").Code; code != 200 {
+		t.Errorf("an order: %d", code)
+	}
+	if code, _ := login(p, "/login", visitor, "bob", "right"); code != 302 {
+		t.Errorf("signing in: %d", code)
+	}
+}
+
+func TestSignInsCantBeHidden(t *testing.T) {
+	t.Parallel()
+	for name, send := range map[string]func(p *Proxy, addr string, n int) int{
+		"another password": func(p *Proxy, addr string, n int) int {
+			return do(p, "POST", "/login?old_password=x", addr, fmt.Sprintf("user=victim%d&password=x", n), "Content-Type", "application/x-www-form-urlencoded").Code
+		},
+		"twice": func(p *Proxy, addr string, n int) int {
+			return do(p, "POST", "/login", addr, fmt.Sprintf("user=victim%d&password=x&password=x", n), "Content-Type", "application/x-www-form-urlencoded").Code
+		},
+		"compressed": func(p *Proxy, addr string, n int) int {
+			var b bytes.Buffer
+			z := gzip.NewWriter(&b)
+			fmt.Fprintf(z, `{"email":"victim%d","password":"x"}`, n)
+			z.Close()
+			return do(p, "POST", "/api/login", addr, b.String(), "Content-Type", "application/json", "Content-Encoding", "gzip").Code
+		},
+		"spelled otherwise": func(p *Proxy, addr string, n int) int {
+			return do(p, "POST", []string{"/login", "//login", "/LOGIN", "/login;a=1", "/./login"}[n%5], addr, fmt.Sprintf("user=victim%d&password=x", n), "Content-Type", "application/x-www-form-urlencoded").Code
+		},
+	} {
+		p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			r.URL.Path = strings.TrimSuffix(strings.ToLower(strings.NewReplacer("/./", "/", "//", "/", ";a=1", "").Replace(r.URL.Path)), "/")
+			if r.Header.Get("Content-Encoding") == "gzip" { // as many frameworks do
+				r.Body, _ = gzip.NewReader(r.Body)
+			}
+			signInApp(w, r)
+		}, quiet)
+		login(p, "/login", visitor, "ann", "right")
+		login(p, "/api/login", visitor, "ann", "right")
+		reached := 0
+		for n := range 100 {
+			if code := send(p, attacker, n); code != 403 && code != 429 {
+				reached++
+			}
+			c.advance(time.Second)
+		}
+		if reached > 12 {
+			t.Errorf("%s: %d of 100 reached the app", name, reached)
+		}
+	}
+}
+
+func TestManyAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	p, _ := limited(t, func(w http.ResponseWriter, r *http.Request) { time.Sleep(20 * time.Millisecond); shopWithOrders(w, r) })
+	var got atomic.Int64
+	var wg sync.WaitGroup
+	for n := range 200 {
+		wg.Go(func() {
+			if do(p, "GET", fmt.Sprint("/orders/", n*10+1), attacker, "").Code == 200 {
+				got.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if got.Load() != 25 {
+		t.Errorf("%d of 200", got.Load())
+	}
+	// Pictures at an address like that of a page aren't held up.
+	for n := range 60 {
+		wg.Go(func() {
+			if code := do(p, "GET", fmt.Sprint("/photo/", n), visitor, "", "Accept", "image/avif,image/webp,*/*").Code; code != 200 {
+				t.Errorf("photo: %d", code)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestAddressesWithMoreBehindThem(t *testing.T) {
+	t.Parallel()
+	for name, address := range map[string]func(n int) string{
+		"after a script":     func(n int) string { return fmt.Sprintf("/product.php/%c%c?id=%d", 'a'+n%26, 'a'+n/26, n) },
+		"any name for it":    func(n int) string { return fmt.Sprintf("/invoice?invoice=%d", n) },
+		"ever another place": func(n int) string { return fmt.Sprintf("/%c%c/%d", 'a'+n%26, 'a'+n/26, n) },
+	} {
+		p, k := limited(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, "<h1>thing</h1>")
+		})
+		pol := *p.policy.Current()
+		pol.Version, pol.Items = 2, map[string]policy.Items{policy.Other: {Max: 25}}
+		put(t, p, &pol)
+		got := 0
+		for n := range 100 {
+			if do(p, "GET", address(n), attacker, "").Code == 200 {
+				got++
+			}
+			k.advance(time.Second)
+		}
+		if got != 25 {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+	// A clock in the address doesn't make it another thing.
+	p, k := limited(t, shopWithOrders)
+	for range 100 {
+		if code := do(p, "GET", fmt.Sprintf("/product?id=1&_=%d&w=%d", k.now().UnixMilli(), k.now().Unix()%900), visitor, "").Code; code != 200 {
+			t.Fatal(code)
+		}
+		k.advance(7 * time.Second)
+	}
+}
+
+// One view of a page asks for forty things, and an impatient visitor reloads.
+func TestImpatientVisitor(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, shopWithOrders)
+	for range 15 {
+		for n := range 40 {
+			do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "")
+		}
+		c.advance(8 * time.Second)
+	}
+	if s := stageOf(p, visitor); s > 1 {
+		t.Errorf("stage %d", s)
+	}
+	p.breaker.Release(c.now().Add(48 * time.Hour))
+	if code := do(p, "GET", "/orders/4001", visitor, "").Code; code != 200 {
+		t.Errorf("%d right after a new version", code)
+	}
+}
+
+func TestMissingPictures(t *testing.T) {
+	t.Parallel()
+	p, _ := limited(t, shopWithOrders)
+	for n := range 200 {
+		do(p, "GET", fmt.Sprintf("/static/thumb%d.jpg", n), visitor, "")
+		do(p, "GET", fmt.Sprintf("/thumb/%d", n), visitor, "", "Accept", "image/webp,*/*")
+	}
+	if s := stageOf(p, visitor); s != 0 {
+		t.Errorf("stage %d", s)
+	}
+}
+
+func TestSchoolClassSignsIn(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { time.Sleep(50 * time.Millisecond); signInApp(w, r) }, quiet)
+	var wg sync.WaitGroup
+	for n := range 30 {
+		wg.Go(func() {
+			if code, _ := login(p, "/login", visitor, fmt.Sprint("pupil", n), "right"); code != 302 {
+				t.Errorf("pupil %d: %d", n, code)
+			}
+		})
+	}
+	wg.Wait()
 }

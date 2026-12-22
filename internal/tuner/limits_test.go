@@ -1,7 +1,10 @@
 package tuner
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +23,7 @@ const orders = "/orders/{int}"
 func (s *site) opens(p, n int, opt ...func(*events.Event)) {
 	key := fmt.Sprintf("%016x", p+1)
 	e := events.Event{T: s.now, Ref: events.NewRef(s.now), Client: "c_" + key, Addr: "a_" + key, Net: fmt.Sprintf("n_%016x", p/2+1), Est: p < 5000,
-		Action: "pass", Method: "GET", Route: "/orders/{int}", Status: 200, Policy: s.pol.Current().Version, Items: &events.Items{Page: orders, N: n}}
+		Action: "pass", Method: "GET", Route: "/orders/{int}", Status: 200, Policy: s.pol.Current().Version, Items: []events.Items{{Page: orders, N: n}}}
 	for _, f := range opt {
 		f(&e)
 	}
@@ -212,7 +215,7 @@ func TestLimitsGoBackWithTheRest(t *testing.T) {
 
 func TestMissingHasALimitToo(t *testing.T) {
 	s := newSite(t)
-	missing := func(e *events.Event) { e.Status, e.Items.Page = 404, policy.Missing }
+	missing := func(e *events.Event) { e.Status, e.Items[0].Page = 404, policy.Missing }
 	for range 5 * 4 {
 		for p := range 60 {
 			s.opens(p, 1, missing)
@@ -226,27 +229,33 @@ func TestMissingHasALimitToo(t *testing.T) {
 }
 
 func at(page string) func(*events.Event) {
-	return func(e *events.Event) { e.Route, e.Items.Page = page, page }
+	return func(e *events.Event) { e.Route, e.Items[0].Page = page, page }
+}
+
+// rare is a page without a limit of its own, which counts among all of those.
+func rare(page string) func(*events.Event) {
+	return func(e *events.Event) {
+		e.Route, e.Items = page, []events.Items{{Page: policy.Other, N: e.Items[0].N}, {Page: page, N: e.Items[0].N}}
+	}
 }
 
 // An attacker takes the road that nobody uses. Staff who do have their room.
 func TestPagesThatFewPeopleUse(t *testing.T) {
 	s := newSite(t)
 	s.orderDays(6, 60, func() {
+		for p := range 60 {
+			s.opens(p, 1+p%3, rare(fmt.Sprintf("/rare%d/{int}", p%20)))
+		}
 		for p := range 3 {
-			s.opens(p, 400, at("/admin/orders/{int}"))
-			s.opens(10+p, 3, at("/rare/{int}"))
+			s.opens(p, 400, rare("/admin/orders/{int}"))
 		}
 	})
 	pol := s.pol.Current().Items
-	if m := pol[policy.Other].Max; m != leastItems { // three of the same office don't make it normal
-		t.Errorf("other pages: %d\n%s", m, s.log())
+	if l := pol[policy.Other]; l.Max != leastItems || len(l.Own) != 3 || l.Own["c_0000000000000001"] != 800 { // three of the same office don't make it normal
+		t.Errorf("other pages: %+v\n%s", l, s.log())
 	}
-	if own := pol["/admin/orders/{int}"].Own; len(own) != 3 || own["c_0000000000000001"] != 800 {
-		t.Errorf("staff: %v\n%s", own, s.log())
-	}
-	if _, ok := pol["/rare/{int}"]; ok {
-		t.Error("a page that needs nothing of its own has an entry")
+	if _, ok := pol["/admin/orders/{int}"]; ok {
+		t.Error("a page that three people use has a limit of its own")
 	}
 	s.restart()
 	s.orderDays(1, 60, nil)
@@ -255,11 +264,58 @@ func TestPagesThatFewPeopleUse(t *testing.T) {
 	}
 }
 
+// What the operator writes in the policy file stays.
+func TestLimitSetByHand(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, nil)
+	pol := *s.pol.Current()
+	pol.Items = map[string]policy.Items{orders: {Max: 500, Own: map[string]int{"a_partner": 9000}}}
+	b, _ := json.Marshal(pol)
+	os.WriteFile(filepath.Join(s.cfg.DataDir, "policy", "current.json"), b, 0o600)
+	s.restart()
+	s.orderDays(12, 60, nil)
+	if l := s.pol.Current().Items[orders]; l.Max != 500 || l.Own["a_partner"] != 9000 {
+		t.Errorf("%+v\n%s", l, s.log())
+	}
+}
+
+// Regulars who each go one over their own limit, day after day.
+func TestRoomIsHardToStretch(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, nil)
+	s.orderDays(6, 60, func() {
+		l := s.pol.Current().Items[orders]
+		for p := range 10 {
+			s.opens(p, max(4*l.Max, l.Own[fmt.Sprintf("c_%016x", p+1)])+1)
+		}
+	})
+	l := s.pol.Current().Items[orders]
+	if l.Max > 4*leastItems {
+		t.Errorf("the limit went up to %d\n%s", l.Max, s.log())
+	}
+	for who, n := range l.Own {
+		if n > 1700 {
+			t.Errorf("%s has room for %d after six days", who, n)
+		}
+	}
+}
+
+func TestProgramWithATokenGetsRoom(t *testing.T) {
+	s := newSite(t)
+	s.orderDays(6, 60, func() {
+		s.opens(3, 600, func(e *events.Event) { e.Client = "t_" + e.Client[2:] })
+	})
+	if own := s.pol.Current().Items[orders].Own; own["a_0000000000000004"] != 1200 {
+		t.Errorf("%v", own)
+	}
+}
+
 func TestPageWithSoMuchThatItHasNoLimit(t *testing.T) {
 	s := newSite(t)
 	s.orderDays(6, 60, func() {
 		for p := range 60 {
 			s.opens(p, 3000, at("/tiles/{int}"))
+			s.opens(p, 2, rare("/rare/{int}"))
 		}
 	})
 	if m := s.pol.Current().Items["/tiles/{int}"].Max; m != policy.NoLimit {

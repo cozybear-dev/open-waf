@@ -25,28 +25,23 @@ const (
 // limit is how much visitors may open on a page.
 type limit struct {
 	policy.Items
-	Shared  bool      `json:"shared,omitempty"` // it goes by the limit for policy.Other
-	At      time.Time `json:"at"`               // when it last changed
-	Relearn time.Time `json:"relearn,omitzero"` // no limit until then
+	At      time.Time            `json:"at"`               // when it last changed
+	Relearn time.Time            `json:"relearn,omitzero"` // no limit until then
+	Fixed   bool                 `json:"fixed,omitempty"`  // the operator has set it
+	RoomAt  map[string]time.Time `json:"room_at,omitempty"`
 }
 
 // limits returns those in force.
 func (t *Tuner) limits() map[string]policy.Items {
-	other := 0
-	if l := t.st.Items[policy.Other]; l != nil {
-		other = l.Max
-	}
+	other := t.st.Items[policy.Other]
 	out := map[string]policy.Items{}
 	for page, l := range t.st.Items {
 		x := l.Items
 		x.Own = maps.Clone(l.Own)
-		switch {
-		case l.Shared:
-			x.Max = other
-		case t.now().Before(l.Relearn):
+		if t.now().Before(l.Relearn) {
 			x = policy.Items{Max: policy.NoLimit, Rev: l.Rev}
 		}
-		if x.Max == 0 || (x.Max == policy.NoLimit && (other == 0 || page == policy.Other || page == policy.Missing)) {
+		if x.Max == 0 || (x.Max == policy.NoLimit && (other == nil || other.Max == 0 || page == policy.Other || page == policy.Missing)) {
 			continue // the same as nothing at all
 		}
 		out[page] = x
@@ -57,67 +52,40 @@ func (t *Tuner) limits() map[string]policy.Items {
 	return out
 }
 
-// takeLimits goes by the limits of a policy, which the operator may have
-// changed. What isn't there any more stays away for two weeks.
-func (t *Tuner) takeLimits(p *policy.Policy) {
+// takeLimits goes by the limits of a policy when they aren't ours: the operator
+// has changed the file, or gone back to an earlier version. What isn't there any
+// more stays away for two weeks. byHand is for changes that have to stay.
+func (t *Tuner) takeLimits(p *policy.Policy, byHand bool) {
 	had := t.limits()
 	for page := range had {
 		if _, ok := p.Items[page]; !ok {
 			l := t.st.Items[page]
-			l.Max, l.Own, l.Shared, l.Relearn = 0, nil, false, t.now().Add(handsOff)
+			*l = limit{Items: policy.Items{Rev: l.Rev + 1}, At: t.now(), Relearn: t.now().Add(handsOff)}
 		}
 	}
 	for page, x := range p.Items {
-		l := t.st.Items[page]
-		if l == nil {
-			l = &limit{At: t.now()}
-			t.st.Items[page] = l
-		} else if was, ok := had[page]; ok && was.Max == x.Max && maps.Equal(was.Own, x.Own) {
+		was, ok := had[page]
+		if ok && was.Max == x.Max && maps.Equal(was.Own, x.Own) {
 			continue
 		}
-		l.Items, l.Shared, l.Relearn = x, false, time.Time{}
+		l := &limit{Items: x, At: t.now(), Fixed: byHand}
+		if old := t.st.Items[page]; old != nil {
+			l.Rev = max(l.Rev, old.Rev)
+		}
+		l.Rev++ // or the proxy would still have it paused
+		t.st.Items[page] = l
 	}
 }
 
 // limitItems works out how much visitors may open.
 func (t *Tuner) limitItems(w *learn.Window, now time.Time) {
-	var all, rare []string
-	enough := func(u *learn.Use) bool { return u.Who.Enough(w.Need) && u.Days() >= itemDays }
 	for _, page := range sortedKeys(w.Items) {
-		if page != policy.Missing {
-			all = append(all, page)
-			if u := w.Items[page]; u.Normal(w.Need) == 0 || !enough(u) {
-				rare = append(rare, page)
-				continue
-			}
-		} else if !enough(w.Items[page]) {
-			continue
-		}
-		t.limitPage(page, w.Items[page], w.Need, now)
-	}
-	// What is normal on the pages that few people use shows on all of those
-	// together, once enough is known about the site as a whole.
-	if whole := w.Pool(all); enough(whole) && whole.Normal(w.Need) > 0 {
-		t.limitPage(policy.Other, w.Pool(rare), w.Need, now)
-	}
-	other := t.st.Items[policy.Other]
-	for _, page := range rare {
-		l := t.st.Items[page]
-		if l == nil {
-			l = &limit{Items: policy.Items{Rev: 1}, Shared: true}
-		}
-		if !l.Shared || other == nil || other.Max == 0 {
-			continue // it had a limit of its own, which stays
-		}
-		l.Max, l.Mean = other.Max, other.Mean
-		if t.roomFor(w.Items[page], l, page); len(l.Own) > 0 {
-			t.st.Items[page] = l
-		} else {
-			delete(t.st.Items, page)
+		if u := w.Items[page]; u.Who.Enough(w.Need) && u.Days() >= itemDays && u.Normal(w.Need) > 0 {
+			t.limitPage(page, u, w.Need, now)
 		}
 	}
-	for page := range t.st.Items {
-		if w.Items[page] == nil && page != policy.Other {
+	for page, l := range t.st.Items {
+		if w.Items[page] == nil && !l.Fixed && !now.Before(l.Relearn) {
 			delete(t.st.Items, page) // nobody has been there in a month
 		}
 	}
@@ -125,10 +93,10 @@ func (t *Tuner) limitItems(w *learn.Window, now time.Time) {
 
 func (t *Tuner) limitPage(page string, u *learn.Use, need int, now time.Time) {
 	l := t.st.Items[page]
-	if l == nil || l.Shared {
+	if l == nil {
 		l = &limit{}
 	}
-	if now.Before(l.Relearn) {
+	if now.Before(l.Relearn) || l.Fixed {
 		return
 	}
 	least, name := leastItems, page
@@ -136,27 +104,31 @@ func (t *Tuner) limitPage(page string, u *learn.Use, need int, now time.Time) {
 	case policy.Missing:
 		least, name = leastMissing, "addresses that aren't there"
 	case policy.Other:
-		name = "any page that few people use"
+		name = "pages that few people use"
 	}
 	normal := u.Normal(need)
 	want := max(least, itemMargin*normal)
-	if want > mostItems {
-		want = policy.NoLimit
-	}
 	since := now.Sub(l.At)
 	was := l.Max
 	switch {
-	case l.Max == 0, want == policy.NoLimit, l.Max == policy.NoLimit && want < mostItems/2:
+	case l.Max == 0:
 		l.Max = want
+	case l.Max == policy.NoLimit:
+		if want < mostItems/2 && since > 7*day {
+			l.Max = want
+		}
 	// Not too fast, or patient attackers could raise it a bit more every hour.
-	case 4*want > 5*l.Max && since > itemDays*day, 5*want < 3*l.Max && since > 7*day && l.Max != policy.NoLimit:
+	case 4*want > 5*l.Max && since > itemDays*day, 5*want < 3*l.Max && since > 7*day:
 		l.Max = min(want, 2*l.Max)
+	}
+	if l.Max > mostItems {
+		l.Max = policy.NoLimit
 	}
 	if l.Max != was {
 		l.At = now
 		l.Rev++
 		if l.Max == policy.NoLimit {
-			l.Own = nil
+			l.Own, l.RoomAt = nil, nil
 			t.note("", "no limit on how many different ones visitors open of "+name, fmt.Sprintf("%d in an hour is normal", normal))
 		} else {
 			t.note("", fmt.Sprintf("visitors can open %d different ones of %s in an hour", l.Max, name), fmt.Sprintf("hardly anyone opens more than %d", normal))
@@ -166,14 +138,14 @@ func (t *Tuner) limitPage(page string, u *learn.Use, need int, now time.Time) {
 		l.Mean = mean
 	}
 	if l.Max != policy.NoLimit {
-		t.roomFor(u, l, name)
+		t.roomFor(u, l, name, now)
 	}
 	t.st.Items[page] = l
 }
 
-// roomFor gives more room to those who have gone over a limit on several days:
-// a regular whose work it is, or an address that many people share.
-func (t *Tuner) roomFor(u *learn.Use, l *limit, name string) {
+// roomFor gives more room to those who have gone over a limit on two days: a
+// regular whose work it is, or an address that many people share.
+func (t *Tuner) roomFor(u *learn.Use, l *limit, name string, now time.Time) {
 	for _, who := range sortedKeys(u.Heavy) {
 		most := l.Max
 		if strings.HasPrefix(who, "c_") {
@@ -181,11 +153,11 @@ func (t *Tuner) roomFor(u *learn.Use, l *limit, name string) {
 		}
 		most = max(most, l.Own[who])
 		days, n := 0, 0
-		for _, x := range u.Heavy[who] {
-			if x > most {
+		for at, x := range u.Heavy[who] {
+			if x > most && at.After(l.RoomAt[who]) {
 				days++
+				n = max(n, x)
 			}
-			n = max(n, x)
 		}
 		if days < 2 || (l.Own[who] == 0 && len(l.Own) >= maxOwnLimits) {
 			continue
@@ -193,12 +165,16 @@ func (t *Tuner) roomFor(u *learn.Use, l *limit, name string) {
 		if l.Own == nil {
 			l.Own = map[string]int{}
 		}
-		l.Own[who] = 2 * n
+		if l.RoomAt == nil {
+			l.RoomAt = map[string]time.Time{}
+		}
+		l.Own[who], l.RoomAt[who] = 2*n, now
 		t.note("", fmt.Sprintf("%s can open %d different ones of %s in an hour", who, 2*n, name), "it went over the limit on several days without doing anything else wrong")
 	}
 	for _, who := range slices.Collect(maps.Keys(l.Own)) {
 		if u.Heavy[who] == nil {
 			delete(l.Own, who) // not seen in a month
+			delete(l.RoomAt, who)
 		}
 	}
 }
@@ -206,12 +182,9 @@ func (t *Tuner) roomFor(u *learn.Use, l *limit, name string) {
 // relearn drops a limit that held up many regulars at once: the app has changed.
 func (t *Tuner) relearn(page string, rev int, now time.Time) {
 	l := t.st.Items[page]
-	if l == nil {
-		l = &limit{} // it fell under the limit for all pages that few people use
-		t.st.Items[page] = l
-	} else if l.Max == 0 || l.Rev != rev {
+	if l == nil || l.Max == 0 || l.Rev != rev || l.Fixed {
 		return
 	}
-	l.Max, l.Own, l.Shared, l.Relearn = 0, nil, false, now.Add(itemDays*day)
+	*l = limit{Items: policy.Items{Rev: l.Rev + 1}, At: now, Relearn: now.Add(itemDays * day)}
 	t.note("", "learning anew how many different ones visitors open of "+page, "many regular visitors went over the limit at once, so the app has probably changed")
 }

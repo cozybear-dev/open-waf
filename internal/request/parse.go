@@ -4,6 +4,9 @@ package request
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"encoding/json"
 	"errors"
 	"io"
@@ -176,9 +179,13 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 	if len(buf) == 0 {
 		return
 	}
-	if enc := r.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-		p.flag("encoded_body")
-		return
+	if enc := strings.ToLower(strings.Join(r.Header.Values("Content-Encoding"), ",")); enc != "" && enc != "identity" {
+		var whole, ok bool
+		if buf, whole, ok = unpack(enc, buf, limit); !ok {
+			p.flag("encoded_body")
+			return
+		}
+		cut = cut || !whole
 	}
 	switch {
 	case isJSON:
@@ -206,6 +213,31 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 			p.flag("unparsed_body")
 		}
 	}
+}
+
+// unpack reads a compressed body as many apps do without being asked. It stops at
+// the limit, whatever the body would grow to.
+func unpack(enc string, b []byte, limit int64) (out []byte, whole, ok bool) {
+	var z io.Reader
+	var err error
+	switch enc {
+	case "gzip", "x-gzip":
+		z, err = gzip.NewReader(bytes.NewReader(b))
+	case "deflate":
+		if z, err = zlib.NewReader(bytes.NewReader(b)); err != nil { // some leave out the wrapping
+			z, err = flate.NewReader(bytes.NewReader(b)), nil
+		}
+	default:
+		return nil, false, false
+	}
+	if err != nil {
+		return nil, false, false
+	}
+	out, err = io.ReadAll(io.LimitReader(z, limit+1))
+	if int64(len(out)) > limit {
+		return out[:limit], false, true
+	}
+	return out, err == nil, len(out) > 0
 }
 
 var reBoundary = regexp.MustCompile(`(?i)boundary="?([^";,\s]{1,200})`)

@@ -3,6 +3,7 @@ package limits
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -15,7 +16,13 @@ type bench struct {
 	n   int
 }
 
-func newBench() *bench { return &bench{Logins: NewLogins(), now: t0} }
+// newBench is a page where someone has signed in before.
+func newBench() *bench {
+	b := &bench{Logins: NewLogins(), now: t0.Add(-day)}
+	b.signIn("first", "first", true, false)
+	b.now = t0
+	return b
+}
 
 func (b *bench) wait(d time.Duration) { b.now = b.now.Add(d) }
 
@@ -33,14 +40,15 @@ func (b *bench) signIn(who, account string, works, regular bool, password ...str
 	if len(password) > 0 {
 		secret = account + password[0]
 	}
-	t := Try{Who: who, Addr: who, Regular: regular, Account: code(account), Secret: code(secret), Page: "POST /login"}
+	net, _, _ := strings.Cut(who, "/")
+	t := Try{Who: who, Addr: who, Net: "n_" + net, Regular: regular, Accounts: []uint64{code(account)}, Secret: code(secret), Page: "POST /login"}
 	if regular {
 		t.Who = "c_" + account
 	}
 	if why = b.Ask(t, b.now); why != "" {
 		return why, false
 	}
-	how := Failed
+	how := Denied
 	if works {
 		how = Worked
 	}
@@ -139,7 +147,7 @@ func TestOneAccountFromEverywhere(t *testing.T) {
 		}
 		b.wait(time.Second)
 	}
-	if through > underAttack+11 {
+	if through > underAttack+6*11+11 { // six a minute from addresses that are new to it
 		t.Errorf("%d tries got through in ten minutes", through)
 	}
 	for _, x := range []struct {
@@ -234,10 +242,15 @@ func TestBusyDayIsNoAttack(t *testing.T) {
 
 func TestSignInIsBroken(t *testing.T) {
 	b := newBench()
-	b.crowd(t, 0, 20, time.Hour)
+	regular := func(n int, works bool) {
+		b.signIn(fmt.Sprintf("home%d", n%30), fmt.Sprint("regular", n%30), works, true)
+	}
+	for n := range 30 {
+		regular(n, true)
+	}
 	b.wait(30 * time.Minute)
 	for n := range 300 { // nobody gets in, whoever they are
-		b.signIn("home", fmt.Sprint("regular", n), false, true)
+		regular(n, false)
 		if why, s := b.signIn("office", fmt.Sprint("person", n), false, false); why != "" || s && n > 5 {
 			t.Fatalf("%d: %q %t", n, why, s)
 		}
@@ -245,26 +258,44 @@ func TestSignInIsBroken(t *testing.T) {
 	}
 }
 
+// One regular who fails doesn't make the page broken, nor do several who never
+// signed in.
+func TestAttackersCantPretendItIsBroken(t *testing.T) {
+	b, caught := newBench(), 0
+	b.signIn("evil", "mine", true, true)
+	for n := range 60 {
+		t := Try{Who: "c_mine", Addr: "evil", Net: "n_evil", Regular: true, Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "POST /login"}
+		if b.Ask(t, b.now) == "" && b.Done(t, Denied, b.now) {
+			caught++
+		}
+		b.signIn(fmt.Sprint("friend", n), fmt.Sprint("nobody", n), false, true)
+		b.wait(time.Second)
+	}
+	if caught < 40 {
+		t.Errorf("charged %d times", caught)
+	}
+}
+
 func TestAtTheSameTime(t *testing.T) {
 	b, through := newBench(), 0
 	for n := range 200 {
-		if b.Ask(Try{Who: "a", Addr: "a", Account: uint64(n + 1), Secret: uint64(n + 1), Page: "p"}, b.now) == "" {
+		if b.Ask(Try{Who: "a", Addr: "a", Net: "n", Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "p"}, b.now) == "" {
 			through++
 		}
 	}
 	if through != maxUnderway {
 		t.Errorf("%d under way at once", through)
 	}
-	same := Try{Who: "b", Addr: "b", Account: 7, Secret: 7, Page: "p"}
+	same := Try{Who: "b", Addr: "b", Net: "n", Accounts: []uint64{7}, Secret: 7, Page: "p"}
 	for range 200 { // a program that has the right password
 		if why := b.Ask(same, b.now); why != "" {
 			t.Fatal(why)
 		}
 	}
 	for n := range 10 {
-		b.Done(Try{Who: "a", Addr: "a", Account: uint64(n + 1), Secret: uint64(n + 1), Page: "p"}, Unknown, b.now)
+		b.Done(Try{Who: "a", Addr: "a", Net: "n", Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "p"}, Unknown, b.now)
 	}
-	if why := b.Ask(Try{Who: "a", Addr: "a", Account: 99, Secret: 99, Page: "p"}, b.now); why != "" {
+	if why := b.Ask(Try{Who: "a", Addr: "a", Net: "n", Accounts: []uint64{99}, Secret: 99, Page: "p"}, b.now); why != "" {
 		t.Error("answers we can't read count as failures:", why)
 	}
 }
@@ -290,9 +321,9 @@ func TestNormalSurvivesARestart(t *testing.T) {
 func TestMemoryIsBounded(t *testing.T) {
 	b := newBench()
 	for n := range 200_000 {
-		tr := Try{Who: fmt.Sprint("a", n), Addr: fmt.Sprint("a", n), Account: uint64(n + 1), Secret: uint64(n + 1), Page: fmt.Sprint("p", n%5000)}
+		tr := Try{Who: fmt.Sprint("a", n), Addr: fmt.Sprint("a", n), Net: fmt.Sprint("n", n/9), Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: fmt.Sprint("p", n%5000)}
 		if b.Ask(tr, b.now) == "" {
-			b.Done(tr, Failed, b.now)
+			b.Done(tr, Denied, b.now)
 		}
 	}
 	if len(b.visitors) > maxVisitors || len(b.accounts) > maxAccounts || len(b.pages) > maxPages {
@@ -364,5 +395,125 @@ func TestCrowdOnTheFirstDay(t *testing.T) {
 				t.Fatalf("person %d: %s", n, why)
 			}
 		}
+	}
+}
+
+// Where nobody has ever signed in, a page that asks for a password again may
+// mean that all went well.
+func TestPageThatAlwaysAsks(t *testing.T) {
+	l := NewLogins()
+	for n := range 100 {
+		x := Try{Who: "admin", Addr: "admin", Net: "n", Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "POST /users/new"}
+		if why := l.Ask(x, t0); why != "" || l.Done(x, Asked, t0) {
+			t.Fatalf("user %d: %q", n, why)
+		}
+	}
+}
+
+// Some send you back to the same page once you are in, and ask again otherwise.
+func TestBackToTheSamePage(t *testing.T) {
+	l, stuffing := NewLogins(), 0
+	try := func(who string, n int, how Outcome) {
+		x := Try{Who: who, Addr: who, Net: who, Accounts: []uint64{uint64(n + 1)}, Secret: code(fmt.Sprint(n, how)), Page: "POST /my-account"}
+		if why := l.Ask(x, t0); why != "" {
+			t.Fatalf("%s %d: %s", who, n, why)
+		}
+		if l.Done(x, how, t0) {
+			stuffing++
+		}
+	}
+	for n := range 60 {
+		if n%3 == 0 {
+			try("office", n, Asked)
+		}
+		try("office", n, SamePage)
+	}
+	if stuffing > 0 {
+		t.Errorf("an office is charged %d times", stuffing)
+	}
+	for n := range 12 {
+		try("attacker", 100+n, Asked)
+	}
+	if stuffing != 8 {
+		t.Errorf("an attacker is charged %d times", stuffing)
+	}
+}
+
+// Someone who keeps failing for an account doesn't take the owner's turn, and a
+// network full of addresses doesn't take everyone's.
+func TestOthersKeepTheirTurn(t *testing.T) {
+	b := newBench()
+	for n := range 60 {
+		b.signIn(fmt.Sprint("bot", n), "ann", false, false)
+	}
+	owner := 0
+	for n := range 600 {
+		b.signIn("bot1", "ann", false, false)
+		if n%60 == 30 {
+			if why, _ := b.signIn(fmt.Sprint("hotel", n), "ann", true, false); why != "" {
+				owner++
+			}
+		}
+		b.wait(time.Second)
+	}
+	if owner > 0 {
+		t.Errorf("the owner had to wait %d of 10 times", owner)
+	}
+	b = newBench()
+	newcomers := 0
+	for n := range 6000 {
+		b.signIn(fmt.Sprint("evil/", n), fmt.Sprint("victim", n), false, false)
+		if n%100 == 50 {
+			if why, _ := b.signIn(fmt.Sprint("new", n), fmt.Sprint("new", n), true, false); why != "" {
+				newcomers++
+			}
+		}
+		b.wait(100 * time.Millisecond)
+	}
+	if newcomers > 0 {
+		t.Errorf("%d of 60 newcomers had to wait", newcomers)
+	}
+}
+
+func TestSchoolClass(t *testing.T) {
+	b := newBench()
+	for n := range 30 { // all press the button at once
+		if why := b.Ask(Try{Who: "school", Addr: "school", Net: "n", Accounts: []uint64{uint64(n + 1)}, Secret: uint64(n + 1), Page: "POST /login"}, b.now); why != "" {
+			t.Fatalf("pupil %d: %s", n, why)
+		}
+	}
+}
+
+// Another field that looks like a user name doesn't hide the real one.
+func TestHiddenAmongOthers(t *testing.T) {
+	b, through := newBench(), 0
+	for n := range 400 {
+		x := Try{Who: fmt.Sprint("bot", n), Addr: fmt.Sprint("bot", n), Net: fmt.Sprint("net", n), Accounts: []uint64{uint64(n + 1), code("ann")}, Secret: uint64(n + 1), Page: "POST /login"}
+		if b.Ask(x, b.now) == "" {
+			b.Done(x, Denied, b.now)
+			through++
+		}
+	}
+	if through > 30 {
+		t.Errorf("%d of 400 got through", through)
+	}
+}
+
+// Staying just below what sets off the guard doesn't move what is normal.
+func TestNormalIsHardToRaise(t *testing.T) {
+	b := newBench()
+	for day := range 30 {
+		for n := range 60 {
+			b.signIn(fmt.Sprint("p", day, n), fmt.Sprint("p", n), true, false)
+			if normal := b.pages["POST /login"].normal; n < normal*2 {
+				b.signIn(fmt.Sprint("bot", day, n), fmt.Sprint("victim", day, n), false, false)
+				b.signIn(fmt.Sprint("bat", day, n), fmt.Sprint("victim", day, n), false, false)
+			}
+			b.wait(20 * time.Second)
+		}
+		b.wait(23*time.Hour + 40*time.Minute)
+	}
+	if n := b.pages["POST /login"].normal; n > 80 {
+		t.Errorf("normal went up to %d", n)
 	}
 }
