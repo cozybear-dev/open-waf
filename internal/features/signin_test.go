@@ -25,3 +25,14 @@ func TestSignInFields(t *testing.T) {
 		}
 	}
 }
+
+func TestItemName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"id": true, "productId": true, "product_id": true, "orderid": true, "page": true, "p": true, "invoice[number]": true, "offset": true,
+		"q": false, "sort": false, "valid": false, "price": false, "utm_source": false, "sessionid": false, "": false,
+	} {
+		if ItemName(name) != want {
+			t.Errorf("%s: %t", name, !want)
+		}
+	}
+}

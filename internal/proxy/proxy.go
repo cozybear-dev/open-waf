@@ -58,6 +58,8 @@ type Proxy struct {
 	features *features.Extractor
 	traps    *decoy.Traps
 	logins   *limits.Logins
+	items    *limits.Items
+	crawlers crawlers
 	policy   *policy.Store
 	decoys   *decoy.Set
 	breaker  *breaker.Breaker
@@ -102,6 +104,7 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		ids:       clients.NewIdentifier(keys.Cookie, cfg.ProxyPrefixes(), cfg.IdentityHeader),
 		tracker:   clients.NewTracker(maxClients),
 		logins:    limits.NewLogins(),
+		items:     limits.NewItems(),
 		features:  features.New(keys.Hash),
 		traps:     decoy.NewTraps(keys.Traps),
 		aside:     make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2)), // leave cores free for forwarding
@@ -220,6 +223,7 @@ type call struct {
 	trap     string       // the planted link followed
 	hasDecoy bool         // came with a cookie of the decoy's name
 	trusted  bool         // from a trusted source
+	opening  *opening     // what the visitor asks to see
 	signIn   *signIn      // an attempt to sign in that the app has yet to judge
 	watched  bool         // would have been refused, and only passes because we are watching
 	values   []policy.Value
@@ -364,6 +368,9 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 		return no
 	}
 	if no := p.maySignIn(c, r, in); no != nil {
+		return no
+	}
+	if no := p.mayOpen(c, r, in); no != nil {
 		return no
 	}
 	if p.runAside(c, r, in, d.Stage, true) {
@@ -595,6 +602,7 @@ func (p *Proxy) respond(res *http.Response) error {
 		p.tracker.Success(c.id, c.now)
 	}
 	p.signedIn(c, res)
+	p.opened(c, res)
 	if name := c.pol.DecoyCookie; name != "" && p.decoys.CookieEnabled() {
 		for _, ck := range res.Cookies() {
 			if ck.Name == name {

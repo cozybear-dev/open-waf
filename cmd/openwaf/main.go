@@ -170,6 +170,10 @@ func describe(reason string) string {
 		return "changed the bait cookie"
 	case reason == "decoy-secret":
 		return "used a made-up password from a bait file"
+	case reason == "items:"+policy.Missing:
+		return "asked for many addresses that the app doesn't have or doesn't let them see"
+	case strings.HasPrefix(reason, "items:"):
+		return "opened far more different ones of " + strings.TrimPrefix(reason, "items:") + " than visitors normally do"
 	case reason == limits.Again:
 		return "failed to sign in to the same account 10 times within an hour, so it's one try a minute now"
 	case reason == limits.Account:

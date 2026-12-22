@@ -17,6 +17,21 @@ var (
 	buttons      = []string{"login", "log in", "signin", "sign in", "submit", "inloggen", "anmelden", "1", "0", "true", "false", "on", "yes"}
 )
 
+var itemWords = []string{"id", "ids", "uid", "uuid", "guid", "nr", "no", "num", "number", "nummer", "key", "code", "slug", "sku", "ref", "page", "p", "pg", "offset", "start", "skip", "cursor", "after"}
+
+var noItems = []string{"valid", "invalid", "paid", "unpaid", "prepaid", "android", "solid", "fluid", "hybrid"}
+
+// ItemName reports whether a parameter is likely to say which one of many is
+// asked for: the 7 in ?id=7 or the next page of a list.
+func ItemName(name string) bool {
+	words := splitName(name)
+	if len(words) == 0 {
+		return false
+	}
+	last := words[len(words)-1]
+	return slices.Contains(itemWords, last) || (len(last) > 4 && strings.HasSuffix(last, "id") && !secretWords[last] && !slices.Contains(noItems, last))
+}
+
 // PasswordName reports whether a field is for a password or a code that takes
 // its place.
 func PasswordName(name string) bool {

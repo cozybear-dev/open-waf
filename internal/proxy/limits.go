@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"hash/maphash"
 	"io"
 	"mime"
@@ -10,11 +11,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"openwaf/internal/breaker"
 	"openwaf/internal/clients"
+	"openwaf/internal/decoy"
+	"openwaf/internal/events"
 	"openwaf/internal/features"
 	"openwaf/internal/limits"
+	"openwaf/internal/policy"
 	"openwaf/internal/request"
 )
 
@@ -163,6 +169,158 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 	default:
 		p.judged(c, limits.Worked)
 	}
+}
+
+// opening is something a visitor asks to see.
+type opening struct {
+	who  limits.Visitor
+	page string // "" if there is only one of it
+	item uint64
+}
+
+// assets are what a page loads by itself.
+var assets = []string{"image", "style", "script", "font", "audio", "video", "track", "manifest", "worker", "serviceworker", "sharedworker"}
+
+// mayOpen holds back those who have opened far more different things than anyone
+// normally does.
+func (p *Proxy) mayOpen(c *call, r *http.Request, in *request.Parsed) *refusal {
+	if !p.cfg.Limits || c.trusted || (r.Method != http.MethodGet && r.Method != http.MethodHead) || slices.Contains(assets, r.Header.Get("Sec-Fetch-Dest")) {
+		return nil
+	}
+	at := in.Others[0] // however it is written
+	page, parts := c.pol.Page(at.Route), []string{at.Route}
+	for _, v := range at.Vars {
+		parts = append(parts, v.Value)
+	}
+	many := strings.Contains(page, "{")
+	for _, f := range in.Fields {
+		if f.Loc == "query" && f.Value != "" && features.ItemName(f.Loose) {
+			many = true
+			parts = append(parts, f.Loose, f.Value)
+		}
+	}
+	o := &opening{item: number(parts...)}
+	o.who = limits.Visitor{Key: c.id.Addr, Addr: c.id.Addr, Regular: c.ev.Est}
+	if c.id.Kind == "cookie" {
+		o.who.Key, o.who.Cookie = c.id.Key, true
+	}
+	c.opening = o
+	if !many {
+		return nil
+	}
+	o.page = page
+	n := p.items.Look(o.who, page, o.item, c.now)
+	if !n.New || !p.tooMany(c, page, n, r.UserAgent()) {
+		return nil
+	}
+	c.ev.Items = p.tally(o, page, n)
+	return &refusal{"limit", http.StatusTooManyRequests, c.now.Add(10 * time.Minute)}
+}
+
+func (p *Proxy) tally(o *opening, page string, n limits.Count) *events.Items {
+	if o.who.Cookie {
+		return &events.Items{Page: page, N: n.Own, All: n.All}
+	}
+	return &events.Items{Page: page, N: n.All}
+}
+
+// tooMany compares a count with what is normal, and charges whoever goes on
+// after that.
+func (p *Proxy) tooMany(c *call, page string, n limits.Count, userAgent string) bool {
+	l, ok := c.pol.Items[page]
+	if !ok {
+		return false
+	}
+	rule := breaker.Items + page
+	if c.ev.Est {
+		p.breaker.Seen(rule, c.id.Key, c.now)
+		if p.tally(c.opening, page, n).N > max(l.Max, l.Own[c.opening.who.Key]) {
+			p.breaker.Refused(rule, l.Rev, rule, c.id.Key, c.id.Net, c.now)
+		}
+	}
+	over, upTo := limits.Over(l, c.opening.who, n)
+	if !over || p.breaker.Open(rule, l.Rev) || p.searchEngine(c, userAgent) {
+		return false
+	}
+	kind := "items:" + page
+	c.ev.Reasons = append(c.ev.Reasons, kind)
+	p.tracker.Charge(c.id, clients.Evidence{Kind: kind, Points: 5, Cap: upTo}, c.now)
+	c.ev.After = p.standing(c).Stage
+	return true
+}
+
+// opened counts what the app has shown, and what it wouldn't.
+func (p *Proxy) opened(c *call, res *http.Response) {
+	o := c.opening
+	if o == nil || c.trap != "" || (c.bait != "" && len(c.ev.Reasons) > 0) {
+		return
+	}
+	switch status := res.StatusCode; {
+	case status == 401 || status == 403 || status == 404 || status == 410:
+		n := p.items.Look(o.who, policy.Missing, o.item, c.now)
+		p.items.Add(o.who, policy.Missing, o.item, c.now)
+		c.ev.Items = p.tally(o, policy.Missing, n)
+		if n.New {
+			p.tooMany(c, policy.Missing, n, res.Request.UserAgent())
+		}
+	case o.page != "" && (status == http.StatusNotModified || (status/100 == 2 && !asset(res.Header.Get("Content-Type")))):
+		n := p.items.Look(o.who, o.page, o.item, c.now)
+		p.items.Add(o.who, o.page, o.item, c.now)
+		c.ev.Items = p.tally(o, o.page, n)
+	}
+}
+
+func asset(contentType string) bool {
+	kind, _, _ := mime.ParseMediaType(contentType)
+	group, _, _ := strings.Cut(kind, "/")
+	return group == "image" || group == "font" || group == "audio" || group == "video" || kind == "text/css" || strings.HasSuffix(kind, "javascript") || kind == "application/wasm" || strings.HasSuffix(kind, "manifest+json")
+}
+
+// crawlers remembers which addresses are those of a search engine.
+type crawlers struct {
+	sync.Mutex
+	known map[string]crawler
+}
+
+type crawler struct {
+	real  bool
+	until time.Time
+}
+
+// searchEngine reports whether a request comes from a search engine, which
+// opens everything there is. Until the claim has been checked it is believed.
+func (p *Proxy) searchEngine(c *call, userAgent string) bool {
+	domains := decoy.CrawlerDomains(userAgent)
+	if domains == nil {
+		return false
+	}
+	k := &p.crawlers
+	k.Lock()
+	defer k.Unlock()
+	if x, ok := k.known[c.id.Addr]; ok && c.now.Before(x.until) {
+		return x.real
+	}
+	select {
+	case p.lookups <- struct{}{}:
+	default:
+		return true
+	}
+	if k.known == nil || len(k.known) > 10_000 {
+		k.known = map[string]crawler{}
+	}
+	k.known[c.id.Addr] = crawler{real: true, until: c.now.Add(time.Minute)}
+	id, now := c.id, c.now
+	p.pending.Add(1)
+	go func() {
+		defer func() { <-p.lookups; p.pending.Add(-1) }()
+		ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		real := decoy.VerifyCrawler(ctx, p.dns, id.IP.String(), domains)
+		k.Lock()
+		defer k.Unlock()
+		k.known[id.Addr] = crawler{real: real, until: now.Add(24 * time.Hour)}
+	}()
+	return true
 }
 
 var reAsks = regexp.MustCompile(`(?i)type\s*=\s*["']?password`)

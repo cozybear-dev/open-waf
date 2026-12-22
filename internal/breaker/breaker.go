@@ -22,6 +22,10 @@ const (
 	maxSeen    = 50_000 // clients remembered per route
 )
 
+// Items goes before the address in the name of a limit on how many things someone
+// can open.
+const Items = "items "
+
 // Trip is one time a rule was paused, or would have been.
 type Trip struct {
 	Rule    string    `json:"rule"`

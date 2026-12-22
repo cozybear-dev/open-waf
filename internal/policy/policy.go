@@ -26,6 +26,8 @@ type Policy struct {
 
 	Temporary []Pattern `json:"temporary,omitempty"`
 
+	Items map[string]Items `json:"items,omitempty"` // by address in lower case, and Missing
+
 	root     *node
 	collapse Collapser
 
@@ -36,6 +38,19 @@ type Policy struct {
 
 // Traps are the kinds of bait that openwaf puts in pages and in robots.txt.
 var Traps = []string{"comment", "link", "robots"}
+
+// Items is how many different things behind an address, such as orders, a visitor
+// can open in an hour.
+type Items struct {
+	Max  int            `json:"max"`
+	Rev  int            `json:"rev,omitempty"`
+	Mean float64        `json:"mean,omitempty"` // what an ordinary visitor opens
+	Own  map[string]int `json:"own,omitempty"`  // regulars and addresses that need more
+}
+
+// Missing stands for all addresses that the app doesn't have, or keeps from the
+// visitor.
+const Missing = "missing"
 
 // Exclusion switches off one backstop rule on one route.
 type Exclusion struct {
@@ -53,6 +68,9 @@ func Default() *Policy {
 		},
 	}
 }
+
+// Page gives an address in lower case the name it has in Items.
+func (p *Policy) Page(shape string) string { return p.looseCollapse.Apply(shape) }
 
 // Excluded reports whether an attack rule is switched off for an address.
 func (p *Policy) Excluded(rule int, route string) bool {
@@ -111,6 +129,11 @@ func (p *Policy) validate() error {
 	for i := range p.Temporary {
 		if err := p.Temporary[i].validate(); err != nil {
 			return err
+		}
+	}
+	for at, l := range p.Items {
+		if l.Max < 1 || (at != Missing && !strings.HasPrefix(at, "/")) {
+			return fmt.Errorf("the limit for %q is not usable", at)
 		}
 	}
 	for _, e := range p.Exclusions {

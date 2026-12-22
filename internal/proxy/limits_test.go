@@ -14,6 +14,7 @@ import (
 
 	"openwaf/internal/config"
 	"openwaf/internal/limits"
+	"openwaf/internal/policy"
 )
 
 const loginPage = `<!DOCTYPE html><html><body><p>Wrong password</p><form method="post"><input name="user"><input type="password" name="password"></form></body></html>`
@@ -262,5 +263,175 @@ func TestSignInWithoutAnAnswer(t *testing.T) {
 		if code, _ := login(p, "/login", visitor, fmt.Sprint("u", n), "x"); code != 502 {
 			t.Fatalf("%d: %d", n, code)
 		}
+	}
+}
+
+// shopWithOrders has orders 1 to 5000. Every tenth is someone else's.
+func shopWithOrders(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	var n int
+	switch fmt.Sscanf(r.URL.Path, "/orders/%d", &n); {
+	case r.URL.Path == "/product" || n > 0 && n <= 5000 && n%10 != 0:
+		h.Set("Content-Type", "text/html")
+		io.WriteString(w, "<h1>thing</h1>")
+	case n > 0 && n <= 5000:
+		w.WriteHeader(http.StatusForbidden)
+	case strings.HasPrefix(r.URL.Path, "/photo/"):
+		h.Set("Content-Type", "image/jpeg")
+	case r.URL.Path == "/":
+		h.Set("Content-Type", "text/html")
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func limited(t *testing.T, app http.HandlerFunc, tweak ...func(*config.Config)) (*Proxy, *clock) {
+	p, c := setup(t, app, append(tweak, quiet)...)
+	pol := policy.Default()
+	pol.Version = 1
+	pol.Items = map[string]policy.Items{"/orders/{int}": {Max: 25, Mean: 3}, "/product": {Max: 25, Mean: 3}, "/photo/{int}": {Max: 25}, policy.Missing: {Max: 20, Mean: 1}}
+	put(t, p, pol)
+	return p, c
+}
+
+func TestHarvestingIsStopped(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		address func(n int) string
+		cookie  bool
+	}{
+		"orders":        {func(n int) string { return fmt.Sprint("/orders/", n*10+1) }, false},
+		"with a cookie": {func(n int) string { return fmt.Sprint("/orders/", n*10+1) }, true},
+		"products":      {func(n int) string { return fmt.Sprint("/product?id=", n) }, false},
+		"written otherwise": {func(n int) string {
+			return fmt.Sprint([]string{"/Orders/", "/orders/./", "//orders/", "/ORDERS;x/"}[n%4], n*10+1)
+		}, false},
+		"with extra fields": {func(n int) string { return fmt.Sprintf("/product?id=%d&x%d_id=1&ref=%d", n, n%7, n) }, false},
+	} {
+		p, k := limited(t, func(w http.ResponseWriter, r *http.Request) {
+			r.URL.Path = strings.ToLower(strings.NewReplacer("/./", "/", "//", "/", ";x", "").Replace(r.URL.Path))
+			shopWithOrders(w, r)
+		})
+		var hdr []string
+		if c.cookie {
+			hdr = []string{"Cookie", cookies(p, attacker)}
+		}
+		codes := map[int]int{}
+		for n := range 100 {
+			codes[do(p, "GET", c.address(n), attacker, "", hdr...).Code]++
+			k.advance(time.Second)
+		}
+		if codes[200] != 25 || codes[429] > 13 || stageOf(p, attacker) != 4 {
+			t.Errorf("%s: %v, stage %d", name, codes, stageOf(p, attacker))
+		}
+	}
+}
+
+func TestEnumerationIsStopped(t *testing.T) {
+	t.Parallel()
+	for name, address := range map[string]func(n int) string{
+		"other people's": func(n int) string { return fmt.Sprint("/orders/", (n+1)*10) },
+		"made up":        func(n int) string { return fmt.Sprint("/orders/", 9000+n) },
+		"any":            func(n int) string { return "/" + strings.Repeat("a", n%17+1) + strings.Repeat("b", n/17) },
+	} {
+		p, k := limited(t, shopWithOrders)
+		tries := 0
+		for n := range 100 {
+			if do(p, "GET", address(n), attacker, "").Code == 403 && stageOf(p, attacker) == 4 {
+				break
+			}
+			tries++
+			k.advance(time.Second)
+		}
+		if tries < 20 || tries > 35 {
+			t.Errorf("%s: %d tries", name, tries)
+		}
+	}
+}
+
+func TestWhoMayOpenMore(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, shopWithOrders)
+	jar := regular(p, c, visitor)
+	codes := map[int]int{}
+	for n := range 200 {
+		codes[do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", "Cookie", jar).Code]++
+	}
+	if codes[200] != 100 || codes[429] != 100 {
+		t.Errorf("a regular: %v", codes)
+	}
+	if !p.tracker.Decide(p.ids.Identify(withCookie(visitor, jar), c.now()), c.now()).Established {
+		t.Error("no longer a regular")
+	}
+	if code := do(p, "GET", "/orders/11", visitor, "", "Cookie", jar).Code; code != 200 {
+		t.Errorf("one that was open before: %d", code)
+	}
+	for n := range 200 { // things that pages load by themselves, or that aren't pages
+		if code := do(p, "GET", fmt.Sprint("/photo/", n), "198.51.100.9", "").Code; code != 200 {
+			t.Fatalf("photo %d: %d", n, code)
+		}
+		if code := do(p, "GET", fmt.Sprint("/thumb/", n), "198.51.100.9", "", "Sec-Fetch-Dest", "image", "Sec-Fetch-Site", "same-origin").Code; code != 404 {
+			t.Fatalf("missing picture %d: %d", n, code)
+		}
+	}
+}
+
+func TestSearchEnginesMayOpenAll(t *testing.T) {
+	t.Parallel()
+	const agent = "Mozilla/5.0 (compatible; Googlebot/2.1)"
+	p, c := limited(t, shopWithOrders)
+	p.dns = fakeDNS{attacker: "crawl.example.net.", visitor: "crawl-1.googlebot.com."}
+	refused := map[string]int{}
+	for n := range 100 {
+		for _, who := range []string{attacker, visitor} {
+			if code := do(p, "GET", fmt.Sprint("/orders/", n*10+1), who, "", "User-Agent", agent).Code; code != 200 {
+				refused[who]++
+			}
+		}
+		p.settle()
+		c.advance(time.Second)
+	}
+	if refused[visitor] != 0 || refused[attacker] < 70 {
+		t.Errorf("%v", refused)
+	}
+}
+
+// A new version of the app opens a lot more on every page.
+func TestLimitThatHoldsUpRegularsIsPaused(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, shopWithOrders)
+	jars, addrs := regulars(t, p, c, 5)
+	codes := map[int]int{}
+	for n := range 300 {
+		for i := range jars {
+			codes[do(p, "GET", fmt.Sprint("/orders/", n*10+1), addrs[i], "", "Cookie", jars[i]).Code]++
+		}
+	}
+	codes[do(p, "GET", "/orders/4001", "198.51.100.20", "").Code]++
+	if codes[429]+codes[403] > 0 {
+		t.Errorf("%v", codes)
+	}
+}
+
+func TestWatchingLimitsNobody(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, shopWithOrders, watching)
+	for n := range 100 {
+		if code := do(p, "GET", fmt.Sprint("/orders/", n*10+1), attacker, "").Code; code != 200 {
+			t.Fatal(code)
+		}
+		c.advance(time.Second)
+	}
+	counted, held := 0, 0
+	for _, e := range logged(t, p) {
+		if e.Items != nil && e.Items.Page == "/orders/{int}" {
+			counted = max(counted, e.Items.N)
+		}
+		if e.Action == "limit" && e.Watched {
+			held++
+		}
+	}
+	if counted != 26 || held < 10 {
+		t.Errorf("counted %d, %d would have been held", counted, held)
 	}
 }
