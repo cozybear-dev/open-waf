@@ -167,11 +167,24 @@ func New(cfg *config.Config, now func() time.Time) (*Proxy, error) {
 		Transport:      transport,
 		Rewrite:        p.rewrite,
 		ModifyResponse: p.respond,
+		BufferPool:     &buffers{},
 		ErrorHandler:   p.failed,
 		ErrorLog:       slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 	return p, nil
 }
+
+// buffers are used again for the next answer.
+type buffers struct{ sync.Pool }
+
+func (b *buffers) Get() []byte {
+	if x, ok := b.Pool.Get().(*[]byte); ok {
+		return *x
+	}
+	return make([]byte, 32<<10)
+}
+
+func (b *buffers) Put(x []byte) { b.Pool.Put(&x) }
 
 // watched remembers that openwaf was only watching. Once it starts to protect,
 // nobody should be blocked for what they did unhindered before.

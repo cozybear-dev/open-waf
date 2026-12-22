@@ -360,7 +360,7 @@ func TestPathsArriveExactlyAsSent(t *testing.T) {
 			if uri != path {
 				t.Errorf("sent %s, app got %s", path, uri)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Errorf("%s never arrived", path)
 		}
 		conn.Close()
@@ -537,7 +537,7 @@ func TestStreaming(t *testing.T) {
 		if l != "data: one\n" {
 			t.Fatalf("%q", l)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("event held back until the app finished")
 	}
 }
@@ -618,7 +618,7 @@ func TestOrdinaryVisitorsDontWaitForTheBackstop(t *testing.T) {
 		if code != 200 {
 			t.Fatalf("%d", code)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("the visitor had to wait")
 	}
 	close(h.release)

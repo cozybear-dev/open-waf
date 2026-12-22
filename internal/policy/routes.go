@@ -77,6 +77,8 @@ var (
 )
 
 // prepare checks the rules and builds what Check needs.
+var underscores = strings.NewReplacer(".", "_", " ", "_")
+
 func (p *Policy) prepare() error {
 	p.root, p.collapse = &node{}, NewCollapser(p.Collapse)
 	for _, c := range p.Collapse {
@@ -493,7 +495,7 @@ func (n *node) rulesFor(own *compiled, v Value) (refs []ref, inside bool) {
 	if len(refs) == 0 && loose != "" {
 		refs = pick(func(c *compiled) []ref { return c.byLoose[loose] })
 		if len(refs) == 0 { // PHP turns dots and spaces into underscores
-			under := strings.NewReplacer(".", "_", " ", "_").Replace(loose)
+			under := underscores.Replace(loose)
 			refs = pick(func(c *compiled) []ref { return c.byLoose[under] })
 		}
 	}

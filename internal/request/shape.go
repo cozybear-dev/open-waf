@@ -78,6 +78,8 @@ func otherwise(parts []string) []Place {
 
 var reFormat = regexp.MustCompile(`^\.(json|xml|html?|php|aspx?|jsp|do|action|txt|csv|js)$`)
 
+var brackets = strings.NewReplacer("[", ".", "]", "")
+
 // Loosen reduces a field name to what the various ways of writing it have in
 // common: q, Q, q[], q[0] and " q" are all q, and user[name] is user.name.
 func Loosen(name string) string {
@@ -85,7 +87,7 @@ func Loosen(name string) string {
 		return ""
 	}
 	name, _, _ = strings.Cut(name, "\x00")
-	name = strings.NewReplacer("[", ".", "]", "").Replace(strings.ToLower(strings.TrimSpace(name)))
+	name = brackets.Replace(strings.ToLower(strings.TrimSpace(name)))
 	var keep []string
 	for part := range strings.SplitSeq(name, ".") {
 		if part = strings.TrimSpace(part); part != "" && !reDigits.MatchString(part) {
