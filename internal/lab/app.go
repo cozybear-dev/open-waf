@@ -117,11 +117,13 @@ func (a *App) Run(o AppOptions) (out AppResult) {
 			mu.Lock()
 			defer mu.Unlock()
 			t := &out.Learning
+			if a.Refused() {
+				refs[a.Ref()] = r
+			}
 			if !learning {
 				t = &out.After
 				came[p.Addr] = true
 				if a.Refused() {
-					refs[a.Ref()] = r
 					hit[p.Addr] = true
 				}
 				if strings.Contains(r.URL, "?") || r.Data != "" {

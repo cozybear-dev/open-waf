@@ -126,7 +126,10 @@ func (r *Rule) Check(f features.Features) Verdict {
 		}
 		return Verdict{}
 	}
-	extra := f.Classes &^ features.Classes(r.Allow|r.Soft)
+	// Everyday writing may turn up in any text, such as the first customer called
+	// Smith & Sons, so it never gets anyone refused.
+	soft := features.Classes(r.Soft) | features.Everyday&^features.Classes(r.Allow)
+	extra := f.Classes &^ (features.Classes(r.Allow) | soft)
 	if r.Free {
 		extra = f.Classes & features.Control
 	}
@@ -135,7 +138,7 @@ func (r *Rule) Check(f features.Features) Verdict {
 		return Verdict{Kind: "characters", Risky: extra&Code != 0}
 	case r.MaxLen > 0 && f.Len > r.MaxLen:
 		return Verdict{Kind: "length"}
-	case !r.Free && f.Classes&features.Classes(r.Soft) != 0:
+	case !r.Free && f.Classes&soft != 0:
 		return Verdict{Kind: "characters", Risky: true, Soft: true}
 	}
 	return Verdict{}

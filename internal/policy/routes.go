@@ -220,11 +220,11 @@ func (n *node) find(segs []string, at int, value func(int) features.Features) (h
 	}
 	f := value(at)
 	for _, slot := range []string{anySegment, "{int}", "{uuid}", "{token}"} {
-		bad := f.Risky
+		bad := f.Risky && f.Classes&features.Risky&^(features.Apostrophe|features.Everyday) != 0 // a page may be called O'Brien
 		if slot != anySegment {
 			// Where only numbers or IDs go, a word may be a new page, but anything
 			// else has no place in an address.
-			if bad = bad || misplaced(f); !bad {
+			if bad = f.Risky || misplaced(f); !bad {
 				break
 			}
 		}

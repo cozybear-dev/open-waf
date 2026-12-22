@@ -65,15 +65,16 @@ const (
 	Bracket  // [ ]
 	Sequence // ../ -- /*
 	Apostrophe
+	Everyday // " & % $ the way people write them: "red shoes", Smith & Sons, 50% off, $80
 )
 
 // Risky holds the groups attacks are usually built from.
-const Risky = Apostrophe | Quote | Angle | Brace | Backslash | Semicolon | Pipe | Dollar | Percent | Control | Sequence
+const Risky = Apostrophe | Everyday | Quote | Angle | Brace | Backslash | Semicolon | Pipe | Dollar | Percent | Control | Sequence
 
 // Names of the groups, in the order of their bits.
 var Names = []string{"lower", "upper", "digit", "space", "newline", "letter", "dot", "dash", "underscore", "sentence",
 	"quote", "angle", "paren", "brace", "slash", "backslash", "semicolon", "colon", "equals", "pipe", "dollar", "percent",
-	"hash", "at", "plus", "control", "other", "bracket", "sequence", "apostrophe"}
+	"hash", "at", "plus", "control", "other", "bracket", "sequence", "apostrophe", "everyday"}
 
 // Types lists every kind of value.
 var Types = []Type{Empty, Bool, Int, Decimal, UUID, Date, Email, URL, Token, Word, Text, Secret}
@@ -187,8 +188,65 @@ func unhex(c byte) byte {
 	return 0xFF
 }
 
+// everyday reports whether the sign at i is written the way people do. Quotes
+// are judged together, by quoted.
+func everyday(s string, i int) bool {
+	before, _ := utf8.DecodeLastRuneInString(s[:i])
+	after, _ := utf8.DecodeRuneInString(s[i+1:])
+	word := func(r rune) bool { return r != utf8.RuneError && (unicode.IsLetter(r) || unicode.IsNumber(r)) }
+	switch s[i] {
+	case '&':
+		if before == ' ' && after == ' ' && i >= 2 {
+			first, _ := utf8.DecodeLastRuneInString(s[:i-1])
+			second, _ := utf8.DecodeRuneInString(s[i+2:])
+			return (word(first) || first == '.' || first == ')') && word(second)
+		}
+		return before >= 'A' && before <= 'Z' && after >= 'A' && after <= 'Z' // AT&T
+	case '%':
+		return before >= '0' && before <= '9' && (i+1 == len(s) || strings.ContainsRune(" ,.!?):;", after))
+	case '$':
+		return after >= '0' && after <= '9' && (i == 0 || before == ' ' || before == '(')
+	}
+	return false
+}
+
+// quoted reports whether every double quote opens or closes a quotation, as in
+// a "red" shoe. One that is left over could be breaking out of something.
+func quoted(s string) bool {
+	open := false
+	for i := 0; i < len(s); i++ {
+		if s[i] != '"' {
+			continue
+		}
+		before, _ := utf8.DecodeLastRuneInString(s[:i])
+		after, _ := utf8.DecodeRuneInString(s[i+1:])
+		if !open {
+			if (i > 0 && before != ' ' && before != '(' && before != '\n') || !(unicode.IsLetter(after) || unicode.IsNumber(after)) || after == utf8.RuneError {
+				return false
+			}
+		} else if !(unicode.IsLetter(before) || unicode.IsNumber(before) || strings.ContainsRune(".,!?%)", before)) || (i+1 < len(s) && !strings.ContainsRune(" .,!?):;\r\n", after)) {
+			return false
+		}
+		open = !open
+	}
+	return !open
+}
+
+// Signs of code rather than writing: a path or an option after a command, and a
+// call such as alert("x").
+var (
+	reCommand = regexp.MustCompile(` /| -[A-Za-z-]`)
+	reCall    = regexp.MustCompile(`[A-Za-z0-9_]\(`)
+)
+
 func classify(s string) (c Classes) {
 	next := 0
+	asWritten := func(i int, risky Classes) Classes {
+		if everyday(s, i) {
+			return Everyday
+		}
+		return risky
+	}
 	for i, r := range s {
 		if i < next {
 			continue
@@ -231,7 +289,7 @@ func classify(s string) (c Classes) {
 			case '\'':
 				c |= Apostrophe
 			case '"', '`':
-				c |= Quote
+				c |= Quote // but see below
 			case '<', '>':
 				c |= Angle
 			case '(', ')':
@@ -250,12 +308,14 @@ func classify(s string) (c Classes) {
 				c |= Colon
 			case '=':
 				c |= Equals
-			case '|', '&':
+			case '|':
 				c |= Pipe
+			case '&':
+				c |= asWritten(i, Pipe)
 			case '$':
-				c |= Dollar
+				c |= asWritten(i, Dollar)
 			case '%':
-				c |= Percent
+				c |= asWritten(i, Percent)
 			case '#':
 				c |= Hash
 			case '@':
@@ -269,6 +329,12 @@ func classify(s string) (c Classes) {
 	}
 	if strings.Contains(s, "../") || strings.Contains(s, "--") || strings.Contains(s, "/*") {
 		c |= Sequence
+	}
+	if c&Quote != 0 && !strings.ContainsAny(s, "`＂｀") && quoted(s) && !reCall.MatchString(s) {
+		c = c&^Quote | Everyday
+	}
+	if c&Everyday != 0 && strings.Contains(s, "&") && reCommand.MatchString(s) {
+		c |= Pipe
 	}
 	return c
 }

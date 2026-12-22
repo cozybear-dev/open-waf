@@ -68,8 +68,8 @@ func Derive(e *Evidence, need int) *policy.Rule {
 		switch {
 		case s != nil && s.Enough(need):
 			r.Allow |= policy.Groups(g)
-		case g == features.Apostrophe, s != nil && s.Some(), many(e.OtherGroups[g]):
-			// O'Brien may turn up in any text, and as a newcomer.
+		case g&(features.Apostrophe|features.Everyday) != 0, s != nil && s.Some(), many(e.OtherGroups[g]):
+			// O'Brien and Smith & Sons may turn up in any text, and as newcomers.
 			r.Soft |= policy.Groups(g)
 		}
 	}

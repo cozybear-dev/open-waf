@@ -100,10 +100,33 @@ func TestDoubleEncodingIsJudgedByWhatItHides(t *testing.T) {
 	}
 	for _, v := range []string{
 		"%27", "%22", "%3Cscript%3E", "%2e%2e%2f", "%2F", "%5c", "%00", "%0a", "%73elect", "%3D", "%2520", "%2527",
-		"%c0%af", "%C3", "%C3x", "%ed%a0%80", "%EF%BC%9Cscript", "%E2%80%AE", "50%", "50% off", "%", "%2", "%zz", "%u0027", "a%20b%27",
+		"%c0%af", "%C3", "%C3x", "%ed%a0%80", "%EF%BC%9Cscript", "%E2%80%AE", "%", "%2", "%zz", "%u0027", "a%20b%27",
 	} {
 		if _, c, risky := Classify(v); !risky || c&Percent == 0 {
 			t.Errorf("%q passes as harmless", v)
+		}
+	}
+}
+
+// Signs that attacks use, the way ordinary people write them. They count as
+// everyday writing, and the rest of the value still counts as before.
+func TestEverydayWriting(t *testing.T) {
+	const signs = Risky &^ (Apostrophe | Everyday)
+	for _, v := range []string{
+		"Smith & Sons", "Kids/Collections & Features/Foamies", "Co. & Partners", "Müller & Söhne", "AT&T", "R&D", "12 & 14 Main Street",
+		"50% off", "100%", "10%, or more", "(5%)", "$80", "for $80 or less", "US $5", `"red shoes"`, `say "hi" now`, `"a" and "b"`, `the "Zoë" case.`, `("so-called")`,
+	} {
+		if _, c, _ := Classify(v); c&Everyday == 0 || c&signs != 0 {
+			t.Errorf("%q: %b", v, c)
+		}
+	}
+	for _, v := range []string{
+		"&& whoami", "x&whoami", "& whoami", "x &whoami", "x & cat /etc/passwd", "x & ping -c 1 y", "a&b=c", "a & ", " & b", "x&&y",
+		"%27", "5%27", "5%2", "%d", "50%off", "%", "$(id)", "${x}", "$x", "x$5", "$", "a$",
+		`"`, `a" or "b`, `" or "`, `foo" UNION SELECT password FROM users`, `"a" "`, `a"b"c`, `" onmouseover="x`, `"a"b`, `alert("x")`, `"javascript:alert(1)"`, "`id`", "x; id", "a|b", "<b>",
+	} {
+		if _, c, risky := Classify(v); c&signs == 0 || !risky {
+			t.Errorf("%q passes as everyday writing: %b", v, c)
 		}
 	}
 }

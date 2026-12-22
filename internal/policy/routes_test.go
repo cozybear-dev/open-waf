@@ -73,6 +73,7 @@ func TestCheckRequests(t *testing.T) {
 		{"collapsed code", "GET", "/users/{token}", nil, nil, "GET /users/{any}", ""},
 		{"collapsed, spaces", "GET", "/users/{text}", []Value{val("path", "1", "jane doe")}, nil, "GET /users/{any}", ""},
 		{"collapsed, attack", "GET", "/users/{text}", []Value{val("path", "1", "<script>")}, nil, "GET /users/{any}", "GET /users/{any}|path type block risky"},
+		{"collapsed, an ordinary name", "GET", "/users/{text}", []Value{val("path", "1", "O'Brien & Sons")}, nil, "GET /users/{any}", ""},
 		{"text in the path", "GET", "/tags/{text}", []Value{val("path", "1", "red wine")}, nil, "GET /tags/{text}", ""},
 		{"attack in text path", "GET", "/tags/{text}", []Value{val("path", "1", "a<b")}, nil, "GET /tags/{text}", "GET /tags/{text}|path:1 characters block risky"},
 		{"unknown route", "GET", "/nothing", []Value{val("query", "x", "<b>")}, nil, "", ""},

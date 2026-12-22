@@ -314,6 +314,7 @@ func Replay(file string, attacks map[string][]string, o TrafficOptions) (out Sit
 	for i := range o.Regulars {
 		regulars = append(regulars, NewPerson(w.Proxy, site.Host, fmt.Sprintf("10.%d.%d.%d", i%9, i/4, i%4+1), humans[i%len(humans)]))
 	}
+	refs := map[string]*Recorded{} // what was refused, by reference
 	slot := 0
 	someone := func(i int) *Person {
 		if i < len(regulars) {
@@ -326,8 +327,12 @@ func Replay(file string, attacks map[string][]string, o TrafficOptions) (out Sit
 		for i := range o.Regulars + o.Newcomers {
 			p := someone(i)
 			for range o.Each {
-				a := p.Do2(learn[rng.IntN(len(learn))].args())
+				r := &learn[rng.IntN(len(learn))]
+				a := p.Do2(r.args())
 				out.Learning.add(a.Refused(), false)
+				if a.Refused() {
+					refs[a.Ref()] = r
+				}
 			}
 		}
 		if err := w.Step(6 * time.Hour); err != nil {
@@ -337,7 +342,6 @@ func Replay(file string, attacks map[string][]string, o TrafficOptions) (out Sit
 
 	// Two more days. Half of what people send now has never been sent before.
 	rng.Shuffle(len(back), func(i, j int) { back[i], back[j] = back[j], back[i] })
-	refs := map[string]*Recorded{}
 	next := 0
 	for s := range 8 {
 		slot++
@@ -345,8 +349,12 @@ func Replay(file string, attacks map[string][]string, o TrafficOptions) (out Sit
 		for i := 0; next < upto; i++ {
 			p := someone(i % (o.Regulars + o.Newcomers))
 			for range o.Each / 2 {
-				a := p.Do2(learn[rng.IntN(len(learn))].args())
+				old := &learn[rng.IntN(len(learn))]
+				a := p.Do2(old.args())
 				out.Known.add(a.Refused(), false)
+				if a.Refused() {
+					refs[a.Ref()] = old
+				}
 				if next < upto {
 					r := &back[next]
 					next++
