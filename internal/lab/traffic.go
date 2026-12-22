@@ -460,9 +460,10 @@ func reasons(dir string, refs map[string]*Recorded, w *sim.World) (out []Reason)
 				_, field, _ := strings.Cut(m.Rule, "|")
 				got := ""
 				for _, f := range e.Fields {
-					if f.Loc+":"+f.Name == field {
+					rule := rules[m.Rule].Rule
+					if v := rule.Check(f.Features); f.Loc+":"+f.Name == field && (got == "" || (v.Kind != "" && !v.Soft)) {
 						got = fmt.Sprintf("%s of %d", f.Type, f.Len)
-						if names := policy.Groups(f.Classes); names != 0 && f.Risky {
+						if names := policy.Groups(f.Classes) &^ policy.Plain; names != 0 {
 							b, _ := json.Marshal(names)
 							got += " " + string(b)
 						}

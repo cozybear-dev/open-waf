@@ -66,7 +66,7 @@ const (
 	Bracket  // [ ]
 	Sequence // ../ -- /*
 	Apostrophe
-	Everyday // " & % $ ; -- < > the way people write them: "red shoes", Smith & Sons, 50% off, $80, <3
+	Everyday // " & | % $ ; -- < > the way people write them: "red shoes", Smith & Sons, 50% off, $80, <3
 	Markup   // < where a tag starts, unlike in <3
 	Call     // ( after a name, unlike in "kid(s)"
 )
@@ -229,14 +229,15 @@ func everyday(s string, i int) bool {
 	case '<':
 		return strings.ContainsRune("3=- ", after) && i+1 < len(s) || strings.HasPrefix(s[i:], "</3") && (i+3 == len(s) || !word(rune(s[i+3])) && s[i+3] != '>')
 	case '>':
-		return (i == 0 || strings.ContainsRune(" -=", before)) && (i+1 == len(s) || strings.ContainsRune(" =", after))
-	case '&':
+		return (i == 0 || strings.ContainsRune(" -=\n", before)) && (i+1 == len(s) || strings.ContainsRune(" =", after))
+	case '&', '|':
 		if before == ' ' && after == ' ' && i >= 2 {
 			first, _ := utf8.DecodeLastRuneInString(s[:i-1])
 			second, _ := utf8.DecodeRuneInString(s[i+2:])
-			return (word(first) || first == '.' || first == ')') && word(second)
+			return (word(first) || first > 0x7F && first != utf8.RuneError || strings.ContainsRune(".,)!?\"'_", first)) &&
+				(word(second) || second > 0x7F && second != utf8.RuneError || strings.ContainsRune("(\"'_", second))
 		}
-		return unicode.IsLetter(before) && after >= 'A' && after <= 'Z' // AT&T
+		return s[i] == '&' && unicode.IsLetter(before) && after >= 'A' && after <= 'Z' // AT&T
 	case ';':
 		if before == ' ' && i >= 2 { // French puts a space before it
 			before, _ = utf8.DecodeLastRuneInString(s[:i-1])
@@ -266,7 +267,7 @@ func dashed(s string) bool {
 		before, _ := utf8.DecodeLastRuneInString(first)
 		i += 2
 		after, _ := utf8.DecodeRuneInString(strings.TrimPrefix(s[i:], " "))
-		if (first != "" && !unicode.IsLetter(before) && !strings.ContainsRune(".,!?\"”»\n", before)) || !(unicode.IsLetter(after) || strings.HasPrefix(s[i:], ",") || strings.HasPrefix(s[i:], "\"")) {
+		if (first != "" && !unicode.IsLetter(before) && !strings.ContainsRune(".,:!?\"”»\n", before)) || !(unicode.IsLetter(after) || strings.HasPrefix(s[i:], ",") || strings.HasPrefix(s[i:], "\"")) {
 			return false
 		}
 	}
@@ -300,7 +301,7 @@ var (
 // passedOn reports whether a value goes on with an escape for something that web
 // addresses consist of, as when one is passed on in another.
 func passedOn(s string) bool {
-	return len(s) >= 3 && strings.Contains(" 3A 2F 3F 3D 26 23 2B 40 ", " "+strings.ToUpper(s[1:3])+" ")
+	return len(s) >= 3 && strings.Contains(" 3A 2F 3F 3D 26 23 2B 40 5B 5D ", " "+strings.ToUpper(s[1:3])+" ")
 }
 
 // webAddress reports whether a value is a web address in which every & separates
@@ -314,7 +315,7 @@ func webAddress(s string) bool {
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '&':
-			if !reParameter.MatchString(s[i+1 : min(len(s), i+80)]) {
+			if !reParameter.MatchString(s[i+1 : min(len(s), i+300)]) {
 				return false
 			}
 		case '%':
@@ -332,7 +333,7 @@ func webAddress(s string) bool {
 // call such as alert("x").
 var (
 	reCommand = regexp.MustCompile(` /[A-Za-z]| -[A-Za-z]| --[A-Za-z]`)
-	reCode    = regexp.MustCompile(`^([0-9]*[A-Za-z_]|--?[A-Za-z0-9_])[\w-]*$`) // random codes have -- in them now and then
+	reCode    = regexp.MustCompile(`^([0-9]*[A-Za-z_]|--?[A-Za-z0-9_])[\w:./-]*$`) // random codes have -- in them now and then
 	reToken   = regexp.MustCompile(`\S*[/?]\S*[&%]\S*`)
 	reEntity  = regexp.MustCompile(`^&(amp|nbsp|euro|copy|reg|deg|[A-Za-z]{1,2}(acute|grave|circ|uml|cedil|tilde|ring|slash|lig));`)
 	reCall    = regexp.MustCompile(`[A-Za-z0-9_]\(`)
@@ -407,7 +408,7 @@ func classify(s string) (c Classes) {
 			return Everyday
 		}
 		if brief && everyday(s, i) && !(equals && s[i] == '&' && i > 0 && s[i-1] != ' ') { // a&B=c is no name
-			joins = joins || s[i] == '&' || s[i] == ';' || s[i] == '>'
+			joins = joins || strings.IndexByte("&|;>", s[i]) >= 0
 			compares = compares || (s[i] == '<' || s[i] == '>') && i > 0 && i+1 < len(s) && s[i-1] == ' ' && (s[i+1] == ' ' || s[i+1] == '=')
 			return Everyday
 		}
@@ -491,7 +492,7 @@ func classify(s string) (c Classes) {
 			case '=':
 				c |= Equals
 			case '|':
-				c |= Pipe
+				c |= asWritten(i, Pipe)
 			case '&':
 				c |= asWritten(i, Pipe)
 			case '$':

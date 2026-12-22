@@ -119,8 +119,8 @@ func TestEverydayWriting(t *testing.T) {
 		"Bed & Breakfast / Guesthouse", "R&D / Sales", `24" monitor`, `Monitor 24", black`, "nice colour; find the sizes small", "vie;", "dances--and more", "yes -- no",
 		`all came different!" Alice replied`, `"Pat! Where are you?`, `כ"ח`, "--Não precisa", "the door-- Pray", `voice--"Pat!"`, "Alguien --respondió él--, que", "470; et", "atended!; que", `he said "no"; I left`,
 		"See https://a.example/?id=12&lang=en#top :-)", "https://a.example/?x=1&y=2 and /b?c=3&d=4",
-		"https://a.example/it%E2%80%99s-on%E2%80%93off?q=%EF%BC%8C&b=%F0%9F%98%80", "Scan & Print", "https://a.example/?id=5&print=1",
-		"OfKStgcjmKehh6--AAn6", "Pk2--f-", "PkBTz--", "3x--Kq_9--", "--aB3",
+		"https://a.example/it%E2%80%99s-on%E2%80%93off?q=%EF%BC%8C&b=%F0%9F%98%80", "Scan & Print", "https://a.example/?id=5&print=1", "/list?filter%5Bcolor%5D=red&page=2",
+		"OfKStgcjmKehh6--AAn6", "Pk2--f-", "PkBTz--", "3x--Kq_9--", "--aB3", "ern:outfit::jh--8KtRvy", "Shoes | Women", "Well.\n\n> as you said\n\nNo.", "Ross & ¡Oh", "so:--then", `Tom & "Jerry"`, "Home | My Shop",
 		"si%3D3c80%2Csid%3Dp2334", "a%2Fb", "x%3Ay",
 		"$500-$1000", "80$", "80$.", "US$50", "Thanks ;)", "thanks;-)", "Tom&Jerry", "100%-cotton", "Bonjour ; merci", "Smith &amp; Sons", "caf&eacute; noir",
 		"I <3 you", "it broke </3", "5 < 6", "a <- b", "10 > 9", "=> next", "-> here", "> quoted", "x <= 3",
@@ -132,7 +132,7 @@ func TestEverydayWriting(t *testing.T) {
 	for _, v := range []string{
 		"&& whoami", "x&whoami", "& whoami", "x &whoami", "x & cat /etc/passwd", "x & ping -c 1 y", "a&b=c", "a & ", " & b", "x&&y",
 		"%27", "5%27", "5%2", "%d", "50%off", "%", "$(id)", "${x}", "$x", "x$5", "$", "a$",
-		"cat x > /tmp/y", "x >y", "a>b", "a<b", "<", "<x", "</a", "x</3>", "&lt;script&gt;", "&#39;", "&amp", " ; id", ";)", "a&Bc=d", "$$5", "x$5$(id)", "5$x",
+		"cat x > /tmp/y", "x | cat /etc/passwd", "| id", "x |id", "a|b", "x || y", "x >y", "a>b", "a<b", "<", "<x", "</a", "x</3>", "&lt;script&gt;", "&#39;", "&amp", " ; id", ";)", "a&Bc=d", "$$5", "x$5$(id)", "5$x",
 		"; id", ";", "1;2", "x;y", ");", "admin'--", "--", "x' or y > 'a", `x" or 2 > 1 #`, `a" < 5`, "a --", "a b---c", "1--", "17--x", "--", "----", "1-- a", "admin'-- x", "admin' -- x", "1 -- x", ")-- x", "'--", "..%2fetc", "%2e%2e%2fetc", "a..%2Fb", `a24"b`,
 		`"`, `" or "`, `"a" "`, `a"b"c`, `" onmouseover="x`, `"a"b`, `alert("x")`, `"javascript:alert(1)"`, "`id`", "x; cat /etc/passwd", "a|b", "<b>",
 	} {

@@ -62,7 +62,7 @@ def nuclei(out):
         if only not in app:
             continue
         found = tempfile.mktemp()
-        text, secs = run(["nuclei", "-u", url, "-t", "/templates", "-duc", "-ni", "-nh", "-or", "-rl", "150", "-c", "25", "-timeout", "5", "-retries", "0", "-mhe", "0", "-severity", "low,medium,high,critical", "-jsonl", "-o", found, "-silent", "-nc"], 900)
+        text, secs = run(["nuclei", "-u", url, "-t", "/templates", "-duc", "-ni", "-nh", "-or", "-rl", "500", "-c", "50", "-timeout", "5", "-retries", "0", "-mhe", "0", "-severity", "low,medium,high,critical", "-jsonl", "-o", found, "-silent", "-nc"], 1500)
         hits = [json.loads(l) for l in open(found, encoding="utf8")] if os.path.exists(found) else []
         ids = sorted({(h["info"]["severity"], h["template-id"]) for h in hits})
         yield {"target": app, "findings": len(ids), "serious": sum(s in ("high", "critical") for s, _ in ids), "ids": [f"{s}: {i}" for s, i in ids], "seconds": secs, "timeout": text.endswith("TIMEOUT")}, text

@@ -50,7 +50,7 @@ func texts() map[string][]string {
 	// Smith & Sons, but also Scan & Print and links with &print=1.
 	word := func() string {
 		for {
-			if w := strings.Trim(Phrase(rng, 1), `.,;:!?"'()-“”‘’`); len(w) > 2 && !strings.ContainsAny(w, `"' `) {
+			if w := strings.Trim(Phrase(rng, 1), `.,;:!?"'()-“”‘’`); len(w) > 2 && len([]rune(w)) <= 20 && !strings.ContainsAny(w, `"' `) {
 				return w
 			}
 		}

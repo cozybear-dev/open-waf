@@ -258,12 +258,12 @@ func TestRareCharacters(t *testing.T) {
 		b := newBench(t)
 		b.habit(400, "POST", "/form", "form:name", func(i int) string {
 			if i%33 == 0 && i/33 < c.users {
-				return "Smith | Co"
+				return "Smith {Co}"
 			}
 			return "Smith"
 		})
 		r := b.rule("POST /form", "form:name")
-		got := r.Check(ex.Extract("name", "Lee | Sons"))
+		got := r.Check(ex.Extract("name", "Lee {Sons}"))
 		if got.Soft != c.soft || (got.Kind == "") != c.pass {
 			t.Errorf("%d people: %+v by %+v", c.users, got, r)
 		}
