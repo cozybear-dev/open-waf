@@ -63,6 +63,10 @@ func TestLimitsInAShop(t *testing.T) {
 	}
 	c.Advance(26 * time.Hour)
 	got = c.twenty(func(v *Visitor, n int) int {
+		if n%600 == 599 { // now and then someone else signs in, or it could be that nobody can
+			r := c.regulars[n/600%len(c.regulars)]
+			r.Post("/login", "email", r.Addr+"@example.com", "password", "right")
+		}
 		return v.Post("/login", "email", fmt.Sprintf("victim%d@example.com", n), "password", "leaked")
 	})
 	t.Logf("20 addresses tried %d of 10,000 passwords before they were blocked", got)

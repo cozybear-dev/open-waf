@@ -302,6 +302,9 @@ func TestAttackersCantPretendItIsBroken(t *testing.T) {
 		if b.Ask(x, b.now) == "" && b.Done(x, Denied, b.now) {
 			through++
 		}
+		if n%10 == 9 { // someone else, which shows that it works
+			b.signIn("home", fmt.Sprint("ann", n), true, false)
+		}
 		b.wait(time.Second)
 	}
 	if through < 6 {
@@ -1022,5 +1025,23 @@ func TestSuccessThatWasNone(t *testing.T) {
 	}
 	if through > 20 {
 		t.Errorf("%d of 60 guesses", through)
+	}
+}
+
+// Nobody has signed in yet when the sign-in of the only office breaks. They have
+// been here before, so all we know is that nobody gets in.
+func TestOutageBeforeAnyoneIsIn(t *testing.T) {
+	for _, people := range []int{0, 9} {
+		b := newBench()
+		for n := range 60 {
+			x := Try{Who: "office", Addr: "office", Net: "n", Known: people == 0, People: people, Names: mail(uint64(n%30 + 1)), Password: uint64(n%30 + 1), Page: "POST /login"}
+			if people > 0 {
+				x.Names, x.Password = mail(uint64(n%9+1)), uint64(n%9+1)
+			}
+			if b.Ask(x, b.now) == "" && b.Done(x, Denied, b.now) {
+				t.Fatalf("person %d is blamed", n)
+			}
+			b.wait(15 * time.Second)
+		}
 	}
 }

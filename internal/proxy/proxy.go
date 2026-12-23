@@ -249,6 +249,7 @@ type call struct {
 	places   []string     // addresses in what they sent
 	at       string       // the page they ask for, however it is written
 	known    bool         // the policy has rules for that page
+	longtime bool         // their cookie is an old one, so they count alone
 	watched  bool         // would have been refused, and only passes because we are watching
 	values   []policy.Value
 	others   []policy.Place
@@ -343,6 +344,7 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 	c.ev.Trusted = c.trusted
 	c.ev.Client, c.ev.Addr, c.ev.Net = c.id.Key, c.id.Addr, c.id.Net
 	c.ev.Est, c.ev.Stage = d.Established, d.Stage
+	c.longtime = d.Longtime && c.id.Kind == "cookie"
 	c.ev.Route = request.Route(r.URL)
 
 	if d.Stage >= 4 {

@@ -188,25 +188,28 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 	if len(buf) == 0 {
 		return
 	}
-	if isMulti && (len(reBoundaries.FindAllString(r.Header.Get("Content-Type"), 2)) > 1 || loosestBoundary(r.Header.Get("Content-Type")) != boundary) {
+	if isMulti && (len(reBoundaries.FindAllString(r.Header.Get("Content-Type"), 2)) != 1 && boundary != "" || loosestBoundary(r.Header.Get("Content-Type")) != boundary) {
 		p.flag("bad_multipart")
 	}
 	if r.Header.Get("X-Up-Devcap-Post-Charset") != "" { // old versions of ASP.NET go by this
 		p.flag("encoded_body")
 	}
 	p.formData = strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))), "multipart/form-data")
-	if m := reCharset.FindStringSubmatch(r.Header.Get("Content-Type")); m != nil && (!reLikeASCII.MatchString(m[1]) || reNotASCII.MatchString(m[1])) {
+	if m := reCharset.FindStringSubmatch(r.Header.Get("Content-Type")); m != nil && !likeASCII(m[1]) {
 		p.flag("encoded_body") // an attack may look like nothing we know
 	}
 	if enc := strings.ToLower(strings.Join(r.Header.Values("Content-Encoding"), ",")); enc != "" && enc != "identity" {
-		loose, after := loosely(enc, buf)
+		plain, whole := unpack(enc, buf, limit)
+		var loose, after []byte
+		if whole && int64(len(plain)) <= limit {
+			loose, after = loosely(enc, buf, limit)
+		}
 		if isForm || isMulti || ct == "" {
 			defer p.asSent(buf, loose, boundary)
 		}
 		if len(bytes.Trim(after, "\x00 \r\n")) > 0 {
 			p.flag("encoded_body")
 		}
-		plain, whole := unpack(enc, buf, limit)
 		switch {
 		case plain == nil: // read it as it is, as an app does that ignores the header
 			p.flag("encoded_body")
@@ -254,7 +257,7 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 // put one there: in loose, which are the parts that aren't compressed, or made up
 // of compressed data, in which hardly anything looks like it by chance.
 func (p *Parsed) asSent(b, loose []byte, boundary string) {
-	raw := &Parsed{formData: p.formData}
+	raw := &Parsed{}
 	if boundary == "" {
 		var text []string
 		for kv := range strings.SplitSeq(string(b), "&") {
@@ -274,7 +277,9 @@ func (p *Parsed) asSent(b, loose []byte, boundary string) {
 		raw.multipart(b[i:], boundary, true)
 	}
 	for _, f := range raw.Fields {
-		if slices.Contains(p.Fields, f) {
+		if slices.ContainsFunc(p.Fields, func(x Field) bool { // data that can't be compressed is stored as it is, in pieces
+			return x == f || f.Loc == "file" && x.Loc == "file" && x.Name == f.Name && x.Value == f.Value
+		}) {
 			continue
 		}
 		p.flag("encoded_body")
@@ -286,7 +291,7 @@ func (p *Parsed) asSent(b, loose []byte, boundary string) {
 
 // loosely finds what isn't compressed in a compressed body: the names and remarks
 // in it, and what comes after it.
-func loosely(enc string, b []byte) (all, after []byte) {
+func loosely(enc string, b []byte, limit int64) (all, after []byte) {
 	from := bytes.NewReader(b)
 	in := bufio.NewReader(from)
 	rest := func() []byte { return b[len(b)-from.Len()-in.Buffered():] }
@@ -294,15 +299,16 @@ func loosely(enc string, b []byte) (all, after []byte) {
 	switch enc {
 	case "gzip", "x-gzip":
 		gz, err := gzip.NewReader(in)
-		for n := 0; err == nil && n < 1000; n++ {
+		for left := limit + 1; err == nil && left > 0; {
 			gz.Multistream(false)
 			for _, s := range []string{gz.Name, gz.Comment, string(gz.Extra)} {
 				if s != "" {
 					all = append(append(all, '&'), s...)
 				}
 			}
-			if _, err = io.Copy(io.Discard, io.LimitReader(gz, int64(20*len(b)+1<<20))); err != nil {
-				return all, nil // damaged, which has been noted
+			n, bad := io.Copy(io.Discard, io.LimitReader(gz, left))
+			if left -= n; bad != nil {
+				return all, nil
 			}
 			after = rest()
 			err = gz.Reset(in)
@@ -318,7 +324,7 @@ func loosely(enc string, b []byte) (all, after []byte) {
 			in.Reset(from)
 			z = flate.NewReader(in)
 		}
-		if _, err := io.Copy(io.Discard, io.LimitReader(z, int64(20*len(b)+1<<20))); err != nil {
+		if _, err := io.Copy(io.Discard, io.LimitReader(z, limit+1)); err != nil {
 			return nil, nil
 		}
 		return rest(), rest()
@@ -378,13 +384,23 @@ func unpack(enc string, b []byte, limit int64) (out []byte, whole bool) {
 
 var (
 	reBoundary   = regexp.MustCompile(`(?i)boundary="?([^";,\s]{1,200})`)
-	reBoundaries = regexp.MustCompile(`(?i)[;,\s]boundary[*0-9]*\s*=`)
+	reBoundaries = regexp.MustCompile(`(?i)boundary[*0-9]*\s*=`) // some apps take the last one, wherever it is
 	reCharset    = regexp.MustCompile(`(?i)[;,\s]charset[*0-9]*\s*=\s*["']?(?:[\w-]*'[\w-]*')?([^"';,\s]+)`)
 	// Character sets in which the signs that attacks need are the same bytes.
-	reLikeASCII = regexp.MustCompile(`(?i)^(x-)?(utf-?8|(us-?)?ascii|(iso[-_]?8859|latin|windows|cp|ms|koi8|euc|gb|ks_c|tis|mac|macintosh)([-_]?(\d{1,4}([-_]\d{1,4})?|r|u|ru|jp|kr|cn|tw|k|roman|cyrillic))?|shift[-_]?jis|sjis|big5(-hkscs)?|unicode-1-1-utf-8)$`)
-	reNotASCII  = regexp.MustCompile(`(?i)^(x-)?cp[-_]?(0?37|2\d\d|42[04]|500|87[05]|880|1025|1026|1047|11[4-7]\d|1200|1201|120\d\d|6500\d)$`) // of mainframes, and UTF-16
+	reLikeASCII = regexp.MustCompile(`^(utf-?8(-sig)?|(us-)?ascii|ansi-x3\.4-19\d\d|(iso-?8859-?|latin-?)\d{1,2}|(windows|cp|ms|ibm)-?(437|720|737|775|85[0-8]|86[0-69]|874|932|936|943|949|950|125[0-8])|(cs)?(windows|cp|ms)-?31j|gb-?2312(-80)?|gbk|gb-?18030|koi8-(r|u|ru)|euc-(jp|kr|cn|tw)|shift-?jis|sjis|big5(-hkscs)?|ks-?c-?5601(-1987)?|tis-?620|mac-?(roman|cyrillic)|macintosh|unicode-1-1-utf-8)$`)
+	reFolded    = regexp.MustCompile(`(?i)content-[a-z-]+\s*:`)
+	reFileParam = regexp.MustCompile(`(?i)([;,\s])filename(\*?)=("(?:\\"|[^"])*"|[^;]*)`)
+	reNamed     = regexp.MustCompile(`(?i)name[*0-9]*\s*=`)
+	reOwnName   = regexp.MustCompile(`(?i)(?:^|[;,\s])name\s*=\s*(?:"((?:\\"|[^"])*)"|([^;,\s"']+))`)
+	reInFile    = regexp.MustCompile(`(?i)[;"']\s*name\s*=`)
 	reNames     = regexp.MustCompile(`(?i)(?:^|[;,\s])(name|filename)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]*))`)
 )
+
+// likeASCII reports whether the signs that attacks need are the same bytes in a
+// character set.
+func likeASCII(name string) bool {
+	return reLikeASCII.MatchString(strings.TrimPrefix(strings.ReplaceAll(strings.ToLower(name), "_", "-"), "x-"))
+}
 
 // loosestBoundary reads the boundary the way PHP does: whatever comes after the
 // first "boundary" and the next equals sign.
@@ -404,23 +420,41 @@ func loosestBoundary(h string) string {
 	return strings.TrimRight(v, " \t")
 }
 
-// disposition reads the name and the file name in the header of a part, as
-// loosely as the loosest app does. clear is false if apps could differ in that,
-// and field is true if some take the content for the value of a field, and not
-// for a file.
+// disposition reads the name and the file name in the header of a part. clear is
+// false if apps could differ in the name: each looks for it in its own way, and
+// some find it within quotes or in another word. field is true if some take the
+// content for the value of a field, and not for a file: not all know filename*,
+// or a space before the equals sign.
 func disposition(h http.Header) (name, file string, isFile, field, clear bool) {
 	lines := h.Values("Content-Disposition")
 	line := strings.Join(lines, "; ")
-	all := reNames.FindAllStringSubmatch(line, 8)
-	named := 0 // also within quotes, where a backslash may confuse some
-	if strings.ContainsAny(line, `\'`) {
-		named = len(reNameAnywhere.FindAllString(line, 2))
+	odd := len(lines) != 1
+	plain := false
+	rest := reFileParam.ReplaceAllStringFunc(line, func(s string) string {
+		m := reFileParam.FindStringSubmatch(s)
+		v := strings.TrimSpace(m[3])
+		if len(v) > 1 && v[0] == '"' {
+			v = strings.ReplaceAll(v[1:len(v)-1], `\"`, `"`)
+		}
+		odd = odd || reInFile.MatchString(m[3])
+		if isFile = true; m[2] == "" {
+			file, plain = v, true
+		} else if !plain {
+			_, v, _ = strings.Cut(v, "''")
+			if file, _ = url.PathUnescape(v); file == "" {
+				file = v
+			}
+		}
+		return m[1]
+	})
+	if m := reOwnName.FindStringSubmatch(rest); m != nil {
+		name = strings.ReplaceAll(m[1]+m[2], `\"`, `"`)
 	}
-	if _, x, err := mime.ParseMediaType(line); err == nil && len(lines) == 1 && x["name"] != "" && x["name"][0] != '\'' && named < 2 {
-		file, isFile = x["filename"]
-		return x["name"], file, isFile, !isFile || file == "" || !reFileName.MatchString(line), true
+	if name != "" && !odd && len(reNamed.FindAllString(rest, 2)) == 1 && !strings.ContainsAny(name, `\"`) && !strings.Contains(name, "=?") {
+		return name, file, isFile, !plain || file == "", true
 	}
-	for _, m := range all {
+	// As loosely as the loosest app: the last one counts.
+	for _, m := range reNames.FindAllStringSubmatch(line, 8) {
 		if v := m[2] + m[3] + m[4]; strings.EqualFold(m[1], "name") {
 			name = v
 		} else {
@@ -429,13 +463,6 @@ func disposition(h http.Header) (name, file string, isFile, field, clear bool) {
 	}
 	return name, file, isFile, true, false
 }
-
-// reFileName is a file name that every app recognises. Not all know filename*, or
-// a space before the equals sign.
-var (
-	reFileName     = regexp.MustCompile(`(?i)[;\s]filename=`)
-	reNameAnywhere = regexp.MustCompile(`(?i)(^|[^a-z])name\s*=`)
-)
 
 // bodyType reads a Content-Type header as generously as most apps do. Rejecting
 // an odd one here would only hide the body from the checks.
@@ -595,6 +622,12 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 	if !bytes.Contains(b, []byte("--"+boundary+"--")) {
 		bad() // no end; some apps read it anyway
 	}
+	if p.formData { // some apps take another boundary, and find parts where this one has none
+		first, last := bytes.Index(b, []byte("--"+boundary)), bytes.LastIndex(b, []byte("--"+boundary+"--"))
+		if first > 0 && len(bytes.TrimSpace(b[:first])) > 0 || last >= 0 && len(bytes.TrimSpace(b[last+len(boundary)+4:])) > 0 {
+			bad()
+		}
+	}
 	mr := multipart.NewReader(bytes.NewReader(b), boundary)
 	seen := map[string]bool{}
 	for n := 0; ; n++ {
@@ -610,13 +643,18 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 			return
 		}
 		key, file, isFile, field, clear := disposition(http.Header(part.Header))
-		if !clear && p.formData {
+		if !clear && (p.formData || len(part.Header.Values("Content-Disposition")) > 0) {
 			p.flag("bad_multipart")
+		}
+		for name, all := range part.Header { // some apps take the last of several, or a line that belongs to the one before
+			if strings.HasPrefix(name, "Content-") && len(all) > 1 || slices.ContainsFunc(all, reFolded.MatchString) {
+				p.flag("bad_multipart")
+			}
 		}
 		if enc := strings.ToLower(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding"))); enc != "" && enc != "binary" && enc != "8bit" && enc != "7bit" {
 			p.flag("encoded_body") // some apps decode it
 		}
-		if m := reCharset.FindStringSubmatch(part.Header.Get("Content-Type")); m != nil && !isFile && (!reLikeASCII.MatchString(m[1]) || reNotASCII.MatchString(m[1])) {
+		if m := reCharset.FindStringSubmatch(part.Header.Get("Content-Type")); m != nil && (field || !isFile) && !likeASCII(m[1]) {
 			p.flag("encoded_body")
 		}
 		if key != "" && seen[key] && !strings.HasSuffix(key, "[]") {

@@ -190,7 +190,7 @@ They are in `openwaf.yaml`. Only `upstream` is required. After a change, run `do
 | `openapi` | A file that describes your API, which `ow map` can use | None |
 | `tls` | A certificate, if openwaf should do HTTPS itself | No HTTPS |
 | `events_max_mb` | Disk space for the logs | 2048 |
-| `max_inspect_bytes` | How much of what someone sends is looked at, in bytes | 1048576 (1 MB) |
+| `max_inspect_bytes` | How much of what someone sends is looked at, in bytes. Anything longer is refused on pages where that isn't normal | 1048576 (1 MB) |
 | `listen` | The port inside the container. To use another port on your server, change `ports` in `compose.yaml` instead | `":8080"` |
 | `data_dir` | Where openwaf keeps what it has learned, inside the container | `/var/lib/openwaf` |
 

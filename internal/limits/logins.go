@@ -59,7 +59,10 @@ type Try struct {
 	Unread    bool   // we couldn't read it, so it may not be a sign-in at all
 	Partly    bool   // we couldn't read all of it, so another name and password may count
 	Once      uint64 // a number that no other attempt has
-	Aside     bool   // the page was told to do something, and that may be something else than signing in
+	Aside     uint64 // what the page was told to do, if that may be something else than signing in
+	To        string // where the app sent them
+	Echo      bool   // because the request said so
+	Came      bool   // from another page than that
 	Names     []Name // every field that may name the account
 	Password  uint64
 	Page      string
@@ -86,8 +89,8 @@ const (
 	Unsure           // its answer says nothing
 	Asked            // it asked for the password again
 	SentBack         // it sent them back to where people sign in
-	SentOff          // the same, but they had come from elsewhere
-	Denied           // it said no
+
+	Denied // it said no
 )
 
 type try struct {
@@ -148,8 +151,10 @@ type page struct {
 	shut                 map[string]int64 // networks of regulars who signed in before, and now can't
 	seen                 int64
 	id                   uint32
-	asks                 bool // for the password again, when it is wrong
-	sends                bool // people to where they can sign in then, wherever they came from
+	asks                 bool            // for the password again, when it is wrong
+	turned               map[uint64]bool // people down, when told to do this
+	to                   map[string]bool // where it sends people: whether they are in then
+	last                 int64           // when someone got in
 
 	// Someone has signed in here twice, or once if it is called that. Until then nobody is blamed for not
 	// getting in, since that may just be how this page answers, or it is for
@@ -253,7 +258,7 @@ func (l *Logins) ask(t Try, v *visitor, p *page, now time.Time) string {
 	}
 	if !repeat {
 		if t.Foreign && !t.Open && v.guessing(at) {
-			return Again // whoever it is can't be blocked for it
+			return Again // whoever it is can't be blocked for it, and no page of the app does this
 		}
 		if v.doubtful(t.People, at) && !v.turns.take(now, 6) {
 			return Crowded
@@ -317,18 +322,31 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 	}
 	t.other(v, p)
 	switch how {
-	case SamePage, CameBack:
-		if how = Unsure; p.asks || p.sends { // so this is what it does when the password is right
+	case SamePage:
+		if how = Unsure; p.asks { // so this is what it does when the password is right
 			how = Worked
 		}
+	case CameBack: // many apps do that when it fails, and some when it works
+		how = Unsure
+		p.leads(t.To, false)
 	case Asked:
-		p.asks = true
-		how = Denied
-	case SentOff:
-		p.sends = true
+		p.asks = p.asks || len(t.accounts) > 0
 		how = Denied
 	case SentBack:
 		how = Denied
+	case Worked:
+		if in, ok := p.to[t.To]; ok && !in || t.Echo && !p.asks {
+			how = Unsure
+		}
+		if t.Regular && t.Came && !t.Echo { // attackers can make this up, but not from one day to the next
+			p.leads(t.To, true)
+		}
+	}
+	if how == Denied && t.Aside != 0 && !p.turned[t.Aside] {
+		if p.turned == nil || len(p.turned) >= 64 {
+			p.turned = map[uint64]bool{}
+		}
+		p.turned[t.Aside] = true
 	}
 	if !p.known && how != Worked || t.Unread && how != Denied || how == Unsure && len(t.accounts) == 0 {
 		return false
@@ -356,8 +374,9 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 	}
 	if x := v.win(t.secret, p); x != nil && x.sure { // a new password, an outage, or it hadn't worked at all
 		x.sure = false
-		v.today(at)
-		v.void++
+		if v.today(at); at-p.last < 60 { // others do get in
+			v.void++
+		}
 	}
 	v.fail(at)
 	if t.Regular {
@@ -383,9 +402,25 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 		}
 	}
 	p.note(now)
+	if !v.guessing(at) {
+		return false
+	}
+	if t.Who != t.Addr {
+		return !p.broken(at, now)
+	}
 	// Many people at one address may all have the wrong password, or the app may
 	// be to blame. Then they take turns, which is all there is to it.
-	return v.guessing(at) && t.People < 10 && !((t.Known || v.gotIn()) && p.broken(at, now))
+	return t.People < 10 && v.accounts(at) > t.People && !((t.Known || v.gotIn()) && p.last < v.troubled(at))
+}
+
+// leads notes where an app sends people, and whether they are in then.
+func (p *page) leads(to string, in bool) {
+	if p.to == nil {
+		p.to = map[string]bool{}
+	}
+	if _, ok := p.to[to]; to != "" && (in || !ok) && (ok || len(p.to) < 32) {
+		p.to[to] = in
+	}
 }
 
 // unsure notes an attempt of which nobody can tell how it ended.
@@ -435,7 +470,8 @@ func (l *Logins) worked(t Try, v *visitor, p *page, now time.Time) {
 	}
 	// A page may do other things too, such as sending a new password, whatever
 	// the name and the password are.
-	sure := !t.Aside && v.void < maxVoid+t.People
+	p.last = at
+	sure := (t.Aside == 0 || p.turned[t.Aside]) && v.void < maxVoid+t.People
 	if !v.worked(t, p, at, sure) {
 		return // Basic authentication does this with every request
 	}
@@ -547,6 +583,25 @@ func (t *Try) account() uint64 {
 
 // regulars is where all regulars at an address count together.
 func (t *Try) regulars() string { return "r|" + t.Addr }
+
+// accounts counts those that someone failed for in the last hour.
+func (v *visitor) accounts(at int64) (n int) {
+	for _, c := range v.tally(at) {
+		n += len(c.bad)
+	}
+	return n
+}
+
+// troubled is when they began to fail, within the last hour.
+func (v *visitor) troubled(at int64) int64 {
+	began := at
+	for i := range v.tries {
+		if x := &v.tries[i]; x.failed() && at-x.at < seconds(hour) {
+			began = min(began, x.at)
+		}
+	}
+	return began
+}
 
 // guesses counts the passwords tried for an account in the last hour.
 func (v *visitor) guesses(accounts []uint64, at int64) (n int) {
@@ -719,7 +774,7 @@ func (v *visitor) worked(t Try, p *page, at int64, sure bool) bool {
 	}
 	// An account has one password. If another one worked today, this may be a new
 	// one, or neither says anything.
-	forgive := sure && !slices.ContainsFunc(v.wins, same)
+	forgive := sure && (len(t.accounts) == 0 || !slices.ContainsFunc(v.wins, same))
 	v.tries = slices.DeleteFunc(v.tries, func(x try) bool {
 		gone := x.on == p.id && (x.secret == t.secret || forgive && (same(x) || len(x.accounts) == 0))
 		if gone && x.failed() {
@@ -883,16 +938,21 @@ func evict[K comparable, V any](m map[K]V, worth func(V) int64) V {
 
 type saved struct {
 	Asks   bool     `json:"asks,omitempty"`
-	Sends  bool     `json:"sends,omitempty"`
+	Back   []string `json:"back,omitempty"` // where people are sent who may not have got in
 	Peaks  []int    `json:"peaks,omitempty"`
 	Fields []string `json:"fields,omitempty"` // that name the account, perhaps
 }
 
 func (p *page) save() saved {
-	s := saved{Asks: p.asks, Sends: p.sends, Peaks: slices.Clone(p.peaks)}
+	s := saved{Asks: p.asks, Peaks: slices.Clone(p.peaks)}
 	for _, name := range slices.Sorted(maps.Keys(p.used)) {
 		if 2*p.used[name] >= p.wins {
 			s.Fields = append(s.Fields, name)
+		}
+	}
+	for _, to := range slices.Sorted(maps.Keys(p.to)) {
+		if !p.to[to] {
+			s.Back = append(s.Back, to)
 		}
 	}
 	return s
@@ -911,7 +971,7 @@ func (l *Logins) Save(path string) error {
 	l.mu.Unlock()
 	old, _ := load(path)
 	if maps.EqualFunc(keep, old, func(a, b saved) bool {
-		return a.Asks == b.Asks && a.Sends == b.Sends && slices.Equal(a.Peaks, b.Peaks) && slices.Equal(a.Fields, b.Fields)
+		return a.Asks == b.Asks && slices.Equal(a.Back, b.Back) && slices.Equal(a.Peaks, b.Peaks) && slices.Equal(a.Fields, b.Fields)
 	}) {
 		return nil
 	}
@@ -928,9 +988,12 @@ func (l *Logins) Load(path string) error {
 	defer l.mu.Unlock()
 	for name, x := range m {
 		if len(l.pages) < maxPages {
-			p := &page{id: l.number(), known: true, asks: x.Asks, sends: x.Sends, peaks: x.Peaks[max(0, len(x.Peaks)-peakDays):], wins: 1, used: map[string]int{}}
+			p := &page{id: l.number(), known: true, asks: x.Asks, peaks: x.Peaks[max(0, len(x.Peaks)-peakDays):], wins: 1, used: map[string]int{}}
 			for _, f := range x.Fields {
 				p.used[f] = 1
+			}
+			for _, to := range x.Back {
+				p.leads(to, false)
 			}
 			p.settle()
 			l.pages[name] = p

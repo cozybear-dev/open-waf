@@ -724,3 +724,155 @@ func TestProgramDuringAShortOutage(t *testing.T) {
 		c.advance(time.Minute)
 	}
 }
+
+// What an app does when a sign-in fails can be learned from others, but not made
+// up by an attacker: one odd attempt first, or one that says nothing.
+func TestAppsThatSayLittle(t *testing.T) {
+	t.Parallel()
+	for name, x := range map[string]struct {
+		good, bad string   // "-" for where they came from, or else what they ask for
+		first     []string // what the attacker sends once: a referer, and the form
+		referer   string
+		extra     string
+	}{
+		"like Laravel":                 {"/home", "-", []string{"login", "user=a&password=b"}, "http://example.com/foo", ""},
+		"like Rails, sent back":        {"/home", "-", []string{"https://elsewhere.example/login", "user=a&password=b"}, "https://elsewhere.example/", ""},
+		"like Rails 8":                 {"/", "/session/new", nil, "", ""},
+		"a form on the home page":      {"/account", "/", nil, "", ""},
+		"a page for staff":             {"/admin/home", "/admin", nil, "", ""},
+		"like Symfony":                 {"/home", "/login", nil, "", "&_failure_path=/foo"},
+		"the form when a name is gone": {"/home", "/session", []string{"", "password=b"}, "", ""},
+	} {
+		app := func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			if r.Method == "GET" {
+				return
+			}
+			if r.PostFormValue("user") == "" {
+				io.WriteString(w, loginPage)
+				return
+			}
+			to := x.bad
+			if r.PostFormValue("password") == "right" {
+				to = x.good
+			} else if f := r.PostFormValue("_failure_path"); f != "" {
+				to = f
+			}
+			if to == "-" {
+				to = r.Header.Get("Referer")
+			}
+			w.Header().Set("Location", to)
+			w.WriteHeader(http.StatusFound)
+		}
+		const at = "/session"
+		page := strings.Replace(x.bad, "-", "/login", 1) // where the form is
+		p, c := setup(t, app, quiet)
+		for n := range 12 { // people with a browser, one in three of whom mistypes
+			for _, pass := range []string{"typo", "right"}[min(n%3, 1):] {
+				do(p, "POST", at, fmt.Sprintf("203.0.113.%d", n%4+1), fmt.Sprintf("user=person%d&password=%s", n%4, pass), "Content-Type", formType, "Referer", "http://example.com"+page)
+			}
+			c.advance(2 * time.Minute)
+		}
+		if x.first != nil {
+			do(p, "POST", at, attacker, x.first[1], "Content-Type", formType, "Referer", x.first[0])
+		}
+		var hdr []string
+		if x.referer != "" {
+			hdr = []string{"Referer", x.referer}
+		}
+		if n := guesses(c, func(n int) int {
+			return do(p, "POST", at, attacker, fmt.Sprintf("user=victim%d&password=x%s", n, x.extra), append(hdr, "Content-Type", formType)...).Code
+		}); n > 60 {
+			t.Errorf("%s: %d of 300 accounts", name, n)
+		}
+		if n := guesses(c, func(n int) int {
+			return do(p, "POST", at, "198.51.100.200", fmt.Sprintf("user=boss&password=guess%d%s", n, x.extra), append(hdr, "Content-Type", formType)...).Code
+		}); n > 20 {
+			t.Errorf("%s: %d of 300 passwords", name, n)
+		}
+	}
+}
+
+// Two hundred people arrive within ten minutes, and a third mistypes.
+func TestBusyMorning(t *testing.T) {
+	t.Parallel()
+	for name, x := range map[string]struct{ field, extra, bad string }{
+		"like Joomla":             {"username", "&option=com_users&task=user.login", "/login"},
+		"an action of its own":    {"user", "&action=process", ""},
+		"a field we don't know":   {"uname", "", "/login"},
+		"someone else's language": {"kasutaja", "&do=kontrolli", ""},
+	} {
+		for _, jars := range []bool{true, false} {
+			p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				switch {
+				case r.Method == "GET":
+				case r.PostFormValue("password") != "right" && x.bad == "":
+					io.WriteString(w, loginPage)
+				case r.PostFormValue("password") != "right":
+					http.Redirect(w, r, x.bad, http.StatusFound)
+				default:
+					http.Redirect(w, r, "/account", http.StatusFound)
+				}
+			}, quiet)
+			send := func(addr, jar string, n int, pass string) int {
+				hdr := []string{"Content-Type", formType, "Referer", "http://example.com/login"}
+				if jar != "" {
+					hdr = append(hdr, "Cookie", jar)
+				}
+				return do(p, "POST", "/login", addr, fmt.Sprintf("%s=person%d&password=%s%s", x.field, n, pass, x.extra), hdr...).Code
+			}
+			for range 2 {
+				send("198.51.100.77", "", 1000, "typo")
+				send("198.51.100.77", "", 1000, "right")
+				c.advance(2 * time.Minute)
+			}
+			waits := 0
+			for n := range 200 {
+				jar := ""
+				if jars {
+					jar = cookies(p, visitor)
+					do(p, "GET", "/login", visitor, "", "Cookie", jar)
+				}
+				for _, pass := range []string{"typo", "right"}[min(n%3, 1):] {
+					if code := send(visitor, jar, n, pass); code == 403 {
+						t.Fatalf("%s, cookies %t: person %d is blocked", name, jars, n)
+					} else if code == 429 {
+						waits++
+					}
+				}
+				c.advance(3 * time.Second)
+			}
+			if waits > 0 {
+				t.Errorf("%s, cookies %t: %d of 266 had to wait", name, jars, waits)
+			}
+		}
+	}
+}
+
+// Made-up pages don't hide how many made-up addresses someone tries.
+func TestGuessingBetweenMadeUpPages(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, shopWithOrders)
+	do(p, "GET", "/orders/1", visitor, "")
+	for range 10 {
+		do(p, "GET", "/", attacker, "", "Cookie", cookies(p, attacker))
+	}
+	junk := func(n, i int) string { return fmt.Sprintf("/x%c%c%c/%d", 'a'+n%26, 'a'+n/26%26, 'a'+n/676%26, i) }
+	for n := range 1000 {
+		do(p, "GET", junk(n/10, n%10+1), attacker, "")
+	}
+	told := 0
+	for n := range 2000 {
+		if do(p, "GET", fmt.Sprint("/orders/", 6000+n), attacker, "").Code == 404 {
+			told++
+		}
+		if n%8 == 0 {
+			do(p, "GET", junk(200+n/8, 1), attacker, "")
+		}
+		c.advance(time.Second)
+	}
+	if told > 300 {
+		t.Errorf("%d of 2000", told)
+	}
+}

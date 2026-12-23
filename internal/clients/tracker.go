@@ -54,6 +54,7 @@ type Evidence struct {
 type Decision struct {
 	Stage       int
 	Established bool
+	Longtime    bool      // the same, but for what they have done wrong lately
 	Until       time.Time // when a block ends
 	Reasons     []string  // latest evidence, oldest first
 }
@@ -113,7 +114,11 @@ func stageOf(score float64) int {
 
 func (s *state) established(now time.Time) bool {
 	flagged := !s.FlagAt.IsZero() && now.Sub(s.FlagAt) < memory
-	return !flagged && s.OK >= establishedOK && now.Sub(s.First) >= establishedAge
+	return !flagged && s.longtime(now)
+}
+
+func (s *state) longtime(now time.Time) bool {
+	return s.OK >= establishedOK && now.Sub(s.First) >= establishedAge
 }
 
 func (s *state) block(stage int, now time.Time) {
@@ -331,7 +336,7 @@ func (t *Tracker) decide(id Identity, now time.Time) Decision {
 	var d Decision
 	own := t.m[id.Key]
 	if own != nil {
-		d = Decision{Stage: own.stage(now), Established: own.established(now), Until: own.Until, Reasons: own.Reasons}
+		d = Decision{Stage: own.stage(now), Established: own.established(now), Longtime: own.longtime(now), Until: own.Until, Reasons: own.Reasons}
 	}
 	if addr := t.m[id.Addr]; addr != nil && !d.Established && id.Kind == "token" && addr.established(now) {
 		// Programs often use a new token every hour, so their address speaks for

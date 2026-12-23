@@ -142,13 +142,20 @@ var (
 // aside reports whether a page may have been asked for something else than to
 // sign in. WordPress, for example, has one address for that and for sending a new
 // password.
-func aside(in *request.Parsed) bool {
-	return slices.ContainsFunc(in.Fields, func(f request.Field) bool {
+func aside(in *request.Parsed) uint64 {
+	var does []string
+	for _, f := range in.Fields {
 		if (f.Loc != "query" && f.Loc != "form" && f.Loc != "json") || !reDoes.MatchString(f.Loose) {
-			return false
+			continue
 		}
-		return f.Value != "" && reNewOne.MatchString(f.Loose) || reChoice.MatchString(f.Value) && !reEnter.MatchString(f.Value)
-	})
+		if f.Value != "" && reNewOne.MatchString(f.Loose) || reChoice.MatchString(f.Value) && !reEnter.MatchString(f.Value) {
+			does = append(does, f.Loose, f.Value)
+		}
+	}
+	if does == nil {
+		return 0
+	}
+	return number(does...)
 }
 
 // placesIn finds the addresses in what someone sent. An app may lead them there.
@@ -178,18 +185,22 @@ func (p *Proxy) maySignIn(c *call, r *http.Request, in *request.Parsed) *refusal
 	if !p.cfg.Limits || c.trusted {
 		return nil
 	}
-	for _, s := range p.attempts(c.ev.Ref, r, in) {
+	all := p.attempts(c.ev.Ref, r, in)
+	if len(all) > 0 && c.id.Kind == "cookie" {
+		p.items.Came(limits.Visitor{Key: c.id.Key, Addr: c.id.Addr, Cookie: true, Regular: c.ev.Est}, c.now)
+	}
+	for _, s := range all {
 		at := clients.Identity{Key: c.id.Addr, Addr: c.id.Addr, Kind: "addr"}
 		s.Known = p.tracker.Decide(at, c.now).Established
 		s.People = p.items.People(limits.Visitor{Addr: c.id.Addr}, c.now) + p.items.People(limits.Visitor{Addr: c.id.Addr, Regular: true}, c.now)
 		s.Regular, s.Who, s.Addr, s.Net = c.ev.Est, c.id.Addr, c.id.Addr, c.id.Net
-		if s.Regular && c.id.Kind == "cookie" { // with Basic authentication every guess would be someone else
+		if c.longtime { // with Basic authentication every guess would be someone else
 			s.Who = c.id.Key
 		}
-		if s.Foreign = p.foreign(r); s.Foreign {
+		if s.Foreign = p.foreign(r) && !decoy.ByHand(r); s.Foreign {
 			s.Regular, s.Who, s.Addr, s.Net = false, limits.Elsewhere+c.id.Addr, limits.Elsewhere+c.id.Addr, limits.Elsewhere+c.id.Net
 			s.Open = p.partners.open()
-		} else if decoy.CrossSite(r) { // browsers leave out our cookie then, so there is no telling how many people these are
+		} else if decoy.CrossSite(r) && !decoy.ByHand(r) { // browsers leave out our cookie then, so there is no telling how many people these are
 			s.People = max(s.People, 10)
 		}
 		why := p.logins.Ask(s.Try, c.now)
@@ -290,21 +301,22 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 		cameFrom := from != "" && (from == location || err != nil || bare(ref.Host) == bare(to.Host) && tidy(ref.Path) == tidy(to.Path))
 		signInPage, ticket := reSignIn.MatchString(path.Base(to.Path)), reTicket.MatchString(to.RawQuery)
 		away := !p.hosts.same(to.Host, res.Request.Host)
-		back := limits.SentOff
-		if cameFrom || from == "" || slices.Contains(c.places, tidy(to.Path)) {
-			back = limits.SentBack
+		for i := range c.signIns {
+			s := &c.signIns[i]
+			s.To, s.Echo = request.RouteShape(tidy(to.Path)), slices.Contains(c.places, tidy(to.Path))
+			s.Came = err == nil && !cameFrom && strings.Trim(ref.Path, "/") != ""
 		}
 		switch {
 		case reError.MatchString(to.RawQuery):
-			p.judged(c, back)
-		case cameFrom && (away || !signInPage) && to.Path != here: // many apps do that when it fails, and some when it works
+			p.judged(c, limits.SentBack)
+		case cameFrom && (away || !signInPage) && to.Path != here:
 			p.judged(c, limits.CameBack)
 		case away && (!signInPage || ticket): // on to where they came from
 			p.judged(c, limits.Worked)
 		case away, signInPage && ticket:
 			p.judged(c, limits.Unsure)
 		case signInPage:
-			p.judged(c, back)
+			p.judged(c, limits.SentBack)
 		case to.Path == here: // a form that is on every page, perhaps
 			p.judged(c, limits.SamePage)
 		default:
@@ -439,7 +451,7 @@ func (p *Proxy) missesTooMuch(c *call, r *http.Request) bool {
 	who, on := o.who, policy.Missing
 	who.Alone = l.Own[who.Key] > 0
 	if o.page != "" {
-		who.Misses, on = true, o.page
+		who.Misses, on = true, p.missingOn(c)
 		if who.Regular { // a program that asks for everything while the app is down for a moment
 			l.Max *= limits.Paused
 		}
@@ -453,6 +465,15 @@ func (p *Proxy) missesTooMuch(c *call, r *http.Request) bool {
 	}
 	c.ev.Items = append(c.ev.Items, tally(who, policy.Missing, n))
 	return true
+}
+
+// missingOn is where to count what isn't there: by page, or together for those
+// that never showed anything, since anyone can make up a hundred of them.
+func (p *Proxy) missingOn(c *call) string {
+	if c.known || p.pages.has(c.opening.page) {
+		return c.opening.page
+	}
+	return policy.Missing
 }
 
 func tally(v limits.Visitor, page string, n limits.Count) events.Items {
@@ -591,7 +612,7 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 	case shown:
 		if missed := o.who; !o.foreign { // it is there after all
 			missed.Misses = true
-			p.items.Drop(missed, o.page, o.item, c.now)
+			p.items.Drop(missed, p.missingOn(c), o.item, c.now)
 		}
 		n := p.items.Look(who, o.limit, o.item, c.now)
 		c.ev.Items = append(c.ev.Items, tally(who, o.limit, n))
@@ -611,7 +632,7 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 		if o.page != "" && status != 401 { // a program whose token ran out isn't looking for anything
 			missed := o.who
 			missed.Misses = true
-			p.items.Add(missed, o.page, o.item, c.now)
+			p.items.Add(missed, p.missingOn(c), o.item, c.now)
 		}
 		if _, ok := c.pol.Items[policy.Missing]; ok {
 			p.tooMany(c, policy.Missing, n, true, res.Request)
