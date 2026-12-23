@@ -188,15 +188,22 @@ func Report(dir string) ([]byte, error) {
 		p("## Attackers who send nothing odd\n")
 		p("Twenty addresses take turns, one request a second each, until all of them are blocked. First they try a list of 10,000 leaked passwords, then they open one record after another. Someone else looks in the source of a page, and someone uses the password from `/.env`, which openwaf made up.\n")
 		p("| App | Passwords tried | Records opened | Followed the comment in the page | Used the made-up password |\n|---|---|---|---|---|")
-		blocked := map[bool]string{true: "blocked", false: "**not blocked**"}
+		blocked, unchanged := map[bool]string{true: "blocked", false: "**not blocked**"}, false
 		for _, a := range apps {
 			if q := a.Quiet; q != nil {
 				secret := "**not blocked**"
 				if q.Secret {
 					secret = "blocked, and so was whoever fetched it"
 				}
-				p("| %s | %d | %d (%s) | %s | %s |", called(a.App), q.Passwords, q.Things, q.Page, blocked[q.Source], secret)
+				source := blocked[q.Source]
+				if q.Error == noComment {
+					source, unchanged = "gets none*", true
+				}
+				p("| %s | %d | %d (%s) | %s | %s |", called(a.App), q.Passwords, q.Things, q.Page, source, secret)
 			}
+		}
+		if unchanged {
+			p("\n\\* The app forbids changes to its pages (`no-transform`), and openwaf respects that.")
 		}
 		p("")
 	}

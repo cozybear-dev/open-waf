@@ -19,7 +19,10 @@ type Quiet struct {
 	Error     string `json:"error,omitempty"`
 }
 
-const listed = 10_000
+const (
+	listed    = 10_000
+	noComment = "no comment in the page"
+)
 
 var (
 	reComment = regexp.MustCompile(`<!-- moved: (/\S+) -->`)
@@ -73,7 +76,7 @@ func (a *App) quiet(w *sim.World, humans []Human) (out Quiet) {
 
 	reader := at(2, 0)
 	if m := reComment.FindSubmatch(reader.Open("/").Answer.Body); m == nil {
-		out.Error += "no comment in the page"
+		out.Error += noComment
 	} else {
 		reader.Do("GET", string(m[1]), "", nil)
 		out.Source = reader.Do("GET", "/", "", nil).Refused()
