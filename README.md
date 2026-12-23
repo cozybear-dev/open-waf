@@ -33,7 +33,7 @@ Say your shop has a page `/products?page=2`:
 
 This happens for every field on every page. Quiet pages take longer.
 
-Three more things are at work:
+Four more things are at work:
 
 - **Honeytokens, from the first minute.** openwaf puts out bait that no visitor has a reason to touch. Whoever takes it is blocked.
 - **A second opinion.** If something is unusual but might be fine, openwaf also asks a well-known set of attack rules (from OWASP). It only refuses if both agree. This works from about day 3, in comments too.
@@ -84,11 +84,11 @@ If you have your site scanned for security, the report may say that your `/.env`
 
 You need a Linux server with Docker and Docker Compose. On Windows or Mac you can only try it out.
 
-### 1. Tell it where your app is
-
-In this folder:
+### 1. Get it, and tell it where your app is
 
 ```sh
+git clone https://github.com/cozybear-dev/open-waf.git
+cd open-waf
 cp openwaf.example.yaml openwaf.yaml
 ```
 
@@ -190,6 +190,11 @@ They are in `openwaf.yaml`. Only `upstream` is required. After a change, run `do
 | `openapi` | A file that describes your API, which `ow map` can use | None |
 | `tls` | A certificate, if openwaf should do HTTPS itself | No HTTPS |
 | `events_max_mb` | Disk space for the logs | 2048 |
+| `max_inspect_bytes` | How much of what someone sends is looked at, in bytes | 1048576 (1 MB) |
+| `listen` | The port inside the container. To use another port on your server, change `ports` in `compose.yaml` instead | `":8080"` |
+| `data_dir` | Where openwaf keeps what it has learned, inside the container | `/var/lib/openwaf` |
+
+For `openapi` and `tls`, openwaf has to be able to read your files. Add them to `volumes` in `compose.yaml`, below the line with `openwaf.yaml`, for example `- ./cert.pem:/etc/openwaf/cert.pem:ro`. Then run `docker compose up -d`.
 
 [openwaf.example.yaml](openwaf.example.yaml) shows how to write each of them.
 

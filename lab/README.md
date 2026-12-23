@@ -12,8 +12,8 @@ Or one part at a time:
 
 | Command | Does |
 |---|---|
-| `scripts/lab traffic -sites 100` | Recorded traffic of 100 real websites, drawn at random but always the same ones. Without `-sites` it takes all 1,377 |
-| `scripts/lab up`, then `scripts/lab apps` | Real apps, with visitors who use them for twelve days |
+| `scripts/lab traffic -sites 100 -out /lab/results/latest/traffic` | Recorded traffic of 100 real websites, drawn at random but always the same ones. Without `-sites` it takes all 1,377 |
+| `scripts/lab up`, then `scripts/lab apps -out /lab/results/latest/apps` | Real apps, with visitors who use them for twelve days |
 | `scripts/lab tools` | Attack tools against those apps, with and without openwaf. Run `apps` first, since openwaf has to have learned something |
 | `scripts/lab seeds 40` | Our own small shop, 40 times with other visitors |
 | `scripts/lab report` | The results as Markdown |
@@ -21,7 +21,7 @@ Or one part at a time:
 
 All five apps at once take several GB of memory. For one at a time: `scripts/lab up gitea`, `scripts/lab apps -only gitea -out /lab/results/latest/apps`, `scripts/lab tools all gitea` and `scripts/lab down`. `scripts/lab all` works that way.
 
-Results and downloads go to `~/.cache/openwaf-lab`. If the traffic part is stopped, it goes on with the next site later. Remove `results/latest` to start over.
+Results and downloads go to `~/.cache/openwaf-lab`, which the lab calls `/lab`. Without `-out`, `traffic` and `apps` only show their results, and `report` can't use them. If the traffic part is stopped, it goes on with the next site later. Remove `results/latest` to start over.
 
 ## What happens
 

@@ -65,7 +65,7 @@ The [README](../README.md#honeytokens) says what they are and how to set them. T
 
 Someone who tries stolen passwords, or opens order after order, sends nothing odd. It only shows when you count. Whoever goes over a limit is told to wait (429, with a reference). `limits: false` switches this off.
 
-**Sign-ins.** openwaf recognises them by the password in the request, or by Basic authentication. It tells from the answer whether it worked: an error status, a redirect back to the sign-in page, or a page that asks for a password again mean that it didn't. If it can't tell, it doesn't count. `login_failure` settles it. A page only counts once someone has signed in there, and twice unless its address says what it is, such as `/login`. Otherwise it may be a page for signing up, or for adding users.
+**Sign-ins.** openwaf recognises them by the password in the request, or by Basic authentication. It tells from the answer whether it worked: an error status, a redirect back to the sign-in page, or a page that asks for a password again mean that it didn't. If it can't tell, for example because the app sends everyone back to where they came from, it goes by what is certain: an account has one password, so from the third one on they count as wrong, and so do more than twenty different accounts from one address within an hour. `login_failure` settles it. A page only counts once someone has signed in there, and twice unless its address says what it is, such as `/login`. Otherwise it may be a page for signing up, or for adding users.
 
 | What it notices | What follows |
 |---|---|
@@ -74,12 +74,14 @@ Someone who tries stolen passwords, or opens order after order, sends nothing od
 | Strangers fail 20 times for one account within an hour | Strangers take turns for that account: six a minute for those who haven't failed for it, and one for the rest |
 | On one page, far more sign-ins by strangers fail than normal | Strangers take turns: those who have hardly failed go first, the others share twice the normal rate |
 
-- **Regular visitors** aren't held up by what strangers do, and neither is someone who signed in from the same place that day. When someone at their address keeps failing with a stock of old cookies, only those who failed twice themselves that day have to take turns.
+- **Regular visitors** aren't held up by what strangers do, and neither is someone who uses the same password as earlier that day at the same place. When someone at their address keeps failing with a stock of old cookies, only those who failed twice themselves that day have to take turns.
+- **What one person does** is held against that person alone, if they are a regular visitor. Newcomers count together with their address.
+- **Getting in somewhere else** makes up for nothing. Most pages don't look at a name and a password, so it only counts on the page where it happened. For Basic authentication the address must have asked for a password before.
 - **The account** is whatever the form's own fields say it is. openwaf learns those from people who get in, so an attacker can't hide it among made-up ones.
 - **Normal** is what the busiest ten minutes of a day look like, over two weeks. Until three days have passed, it takes more than 20 failures in ten minutes. There also have to be twice as many failures as successes.
 - **The same wrong password again** isn't guessing, so a program with an old password is left alone.
 - **If nobody can sign in any more**, including regular visitors in three networks who always could, openwaf blames the app and nobody who has signed in from there before. Strangers may be asked to wait.
-- **What openwaf can't read**, such as a large upload to a page where people also sign in, goes through. It counts as a failed sign-in only if the app answers that way.
+- **What openwaf can't read**, such as a large upload to a page where people also sign in, goes through. It counts as a failed sign-in only if the app answers that way. If there is a name and password in the part it could read, the unread part may hold another pair, so the same pair again counts as well.
 - **From a network of 1,000 addresses**, each gets about two tries a day before it has to queue, and each range of addresses (a /24, or a /48 with IPv6) about ten.
 
 **Opening everything.** For each address with a variable part, such as `/orders/1841` or `/product?id=7`, openwaf learns how many different ones visitors open in their busiest hour. The limit is five times what all but the heaviest few do, and at least 25. It needs three days of evidence from at least 5 networks, a day old, so it starts at about day 5. Pages that too few people use for that share one limit, or attackers would take the road that nobody else does.
@@ -88,12 +90,12 @@ Someone who tries stolen passwords, or opens order after order, sends nothing od
 - **Whoever goes on** for about two minutes is blocked if they have a cookie or a token, and nobody else at that address is. Without either it may be many people, so an address is only blocked after ten times the limit, and never when ten or more people there have come back with a cookie.
 - **Regular visitors** get four times as much, and going over that never gets them blocked. Whoever still needs more on two days gets twice what they used. The same goes for a program with a token, and for an address with several regular visitors behind it.
 - **At one address** everyone new counts together, and so do all regulars, because cookies cost an attacker nothing. Each person who comes back with their cookie makes room for more, so schools, offices and mobile networks fit in.
-- **Addresses that don't exist** or that someone isn't allowed to see (401, 403, 404) have a limit of their own, at least 20. That stops programs that guess addresses. Missing pictures, styles and scripts don't count, until there are ten times as many. Even then the ones that do exist still come through.
+- **Addresses that don't exist** or that someone isn't allowed to see (401, 403, 404) have a limit of their own, at least 20. That stops programs that guess addresses: over the limit they don't get to see whether something is there, on the page where they were guessing. Other pages, and what they opened before, stay available. Missing pictures, styles and scripts don't count, until there are ten times as many. Even then the ones that do exist still come through.
 - **A new version of your app** may open much more on every page. After `openwaf map --release` nobody is held up for two days. Without that, everyone gets ten times the room when a fifth of the regulars go over a limit within ten minutes, and it is learned anew.
-- **Another website** can make its visitors' browsers ask for anything. What it sends that way is counted apart, and doesn't get anyone blocked. A website that your app lets in by name (CORS), such as your own on another domain, doesn't count as another. If your app lets in every website that way, openwaf can't tell yours from the rest, so then there is ten times the room and still nobody is blamed.
+- **Another website** can make its visitors' browsers ask for anything. What it sends that way is counted apart, and doesn't get anyone blocked. Only a link that someone clicked counts as their own, not a frame or a page that moves on by itself. A website that your app lets in by name (CORS), such as your own on another domain, doesn't count as another. If a page of your app lets in every website that way, openwaf can't tell yours from the rest, so there is ten times the room on that page and still nobody is blamed. Signing in from another domain works too: with many wrong passwords from one address, people there take turns, six tries a minute.
 - **Links that differ for everyone**, such as one from an advert or an email, don't use up the room of others at the same address. Whoever is asked to wait gets a cookie, and from then on counts as a person of their own.
-- **Search engines** are left alone, once DNS has confirmed who they are.
-- `openwaf policy list` shows the limits and who has more room. A limit that you change in the policy file (`policy/current.json` in `data_dir`, then restart) stays as you set it.
+- **Search engines** are left alone, once DNS has confirmed who they are. While DNS doesn't answer they are believed, for five minutes.
+- `openwaf policy list` shows the limits and who has more room. A limit that you change in the policy file (`policy/current.json` in `data_dir`, then restart) stays as you set it, whether or not you raise the version in the file.
 
 ## How it treats visitors
 
@@ -151,7 +153,7 @@ Everything stays in `data_dir`, readable only by openwaf's own user.
 - **Never stored:** the values themselves, cookies, `Authorization` headers, file contents or addresses. Fields that look like passwords or tokens are recorded only as "secret".
 - **Worth knowing:** plain words in paths and field names are kept as text, so `/users/jane` is stored as it is. Anything with digits or symbols, such as `/users/1841`, `/users/jane@example.com` or the code in a password-reset link, is not.
 
-Nothing is sent anywhere, with one exception: a DNS lookup when a visitor claiming to be a search engine opens bait.
+Nothing is sent anywhere, with one exception: a DNS lookup when a visitor who claims to be a search engine opens bait or goes over a limit.
 
 ## Docker and visitors' addresses
 
@@ -202,7 +204,10 @@ These vary by a millisecond or two between runs. Flat out, it handled about 12,0
 - Limits count what is opened with GET. Going through records with POST, as GraphQL does, isn't noticed.
 - An app that answers wrong passwords with a page that has no password field, or with status 200 in JSON, needs `login_failure`. With JSON even that only helps if the status or the redirect differs.
 - Attackers with well-behaved visitors in several networks (three on a small site, up to fifty on a busy one) can raise a limit on what is opened. It at most doubles every three days. With three visitors who have been regulars for a day, and who are a fifth of all on that page, they can have it made ten times as wide.
-- Compressed request bodies are read if they are gzip or deflate. With another compression, openwaf only notes that it couldn't read them.
+- Compressed request bodies are read if they are gzip or deflate. If there is also a form in them that isn't compressed, for apps that ignore the compression, that is read too. Bodies with another compression, or in a character set such as UTF-16, can't be checked. Where rules are in force they are refused, unless your visitors normally send them.
+- Some apps have one address for signing in and for other things, such as WordPress. openwaf goes by the fields that say which of those is meant. Someone who studies an app may find a request that seems to be a sign-in that worked, and so hide that many sign-ins fail on that page. The limits for each visitor and each account still hold.
+- Guessing goes unnoticed at a spelling of the sign-in address that nobody has signed in with yet, such as `/index.php/login` in some apps.
+- Where your app lets in every website (CORS), anyone who claims to come from another one gets six tries at a password a minute, instead of a block.
 - Sites with visitors from fewer than 5 networks get no limits on what is opened.
 - The model of field names knows English and little else. About other names it has no opinion, and then openwaf goes by the traffic alone. It has blind spots too: it takes `house_number` for a whole number.
 - Fields such as phone numbers and postal codes accept any short text without attack signs. An attack that needs no such signs gets through there, and it is up to your app to handle it.

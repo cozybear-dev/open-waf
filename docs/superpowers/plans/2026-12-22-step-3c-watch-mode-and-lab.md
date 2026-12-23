@@ -10,7 +10,7 @@
 
 **Tech Stack:** Go, Docker Compose. WordPress, MediaWiki, Gitea, Juice Shop and DVWA; sqlmap, nuclei and ZAP; the traffic of openappsec's WAF Comparison Project (Apache 2.0).
 
-**Spec:** `docs/superpowers/specs/2026-12-21-open-waf-design.md`; the owner's "Go. I want you to run extensive simulations (reproducable)."
+**Spec:** `docs/superpowers/specs/2026-12-21-open-waf-design.md`; and the wish for extensive simulations that anyone can repeat.
 
 ## Global Constraints
 
