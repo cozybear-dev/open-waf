@@ -477,7 +477,13 @@ func (n *node) rulesFor(own *compiled, v Value) (refs []ref, inside bool) {
 	if loose == "" {
 		loose = request.Loosen(v.Name)
 	}
-	pick := func(from func(*compiled) []ref) []ref {
+	pick := func(all func(*compiled) []ref) []ref {
+		from := all
+		if v.Loc == "form" { // what is in a file doesn't have to look like the name of one
+			from = func(c *compiled) []ref {
+				return slices.DeleteFunc(slices.Clone(all(c)), func(r ref) bool { return strings.Contains(r.key, "|filename:") })
+			}
+		}
 		if own != nil {
 			if refs := from(own); len(refs) > 0 {
 				return refs

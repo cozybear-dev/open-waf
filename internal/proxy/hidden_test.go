@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -85,5 +86,47 @@ func TestClientsThatCantUnpack(t *testing.T) {
 		if got := takesGzip(http.Header{"Accept-Encoding": {v}}); got != want {
 			t.Errorf("%q: %t", v, got)
 		}
+	}
+}
+
+// An upload whose file name only comes in the newer way, as old Python programs
+// send it for names with accents.
+func TestUploadWithAnAccentInItsName(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) })
+	pol := policy.Default()
+	pol.Version = p.policy.Current().Version + 1
+	name := &policy.Rule{Mode: policy.Block, Rev: 1, Types: []features.Type{features.Word}, Allow: policy.Plain, MaxLen: 20}
+	pol.Routes = map[string]*policy.Route{"POST /comments": {Fields: map[string]*policy.Rule{"filename:photo": name}}}
+	put(t, p, pol)
+	for header, want := range map[string]int{
+		"filename*=utf-8''%C3%BCber.txt": 200, `filename="uber.txt"`: 200, `filename="1' OR 1=1 --"`: 403,
+	} {
+		body := "--x\r\nContent-Disposition: form-data; name=\"photo\"; " + header + "\r\n\r\n\xff\xd8\xff\xe0 a picture; with <all> kinds of 'signs' \r\n--x--\r\n"
+		if w := do(p, "POST", "/comments", visitor, body, "Content-Type", "multipart/form-data; boundary=x"); w.Code != want {
+			t.Errorf("%s: %d", header, w.Code)
+		}
+	}
+}
+
+// To some apps a password with an empty file name is still a password.
+func TestPasswordThatLooksLikeAFile(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.ParseMultipartForm(1 << 20); r.MultipartForm == nil {
+			signInApp(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}, quiet)
+	inUse(p, c, "/login")
+	if n := guesses(c, func(n int) int {
+		body := ""
+		for name, value := range map[string]string{"user": fmt.Sprint("victim", n), "password": "guess"} {
+			body += "--x\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\"\"\r\n\r\n" + value + "\r\n"
+		}
+		return do(p, "POST", "/login", attacker, body+"--x--\r\n", "Content-Type", "multipart/form-data; boundary=x").Code
+	}); n > 14 {
+		t.Errorf("%d of 300 guesses", n)
 	}
 }

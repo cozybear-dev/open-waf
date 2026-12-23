@@ -17,11 +17,15 @@ golang() {
     -e HOME=/tmp -e GOMEMLIMIT=1200MiB -e GOMAXPROCS="$cpus" -e GOMODCACHE=/go-cache/mod -e GOCACHE=/go-cache/build -e GOFLAGS=-tags=no_fs_access -e GOPROXY="${proxy:-off}" -e OPENWAF_SEEDS \
     -v "$gocache:/go-cache" -v "$cache:/lab" -v "$root:/src" -w /src "$golang" go "$@"
 }
-lab() { golang run ./tools/lab "$@"; }
+lab() { libraries; golang run ./tools/lab "$@"; }
+
+# The libraries, once, since the rest runs offline.
+libraries() {
+  local ready="$gocache/mod/openwaf-$(sha256sum "$root/go.sum" | cut -c1-16)"
+  [[ -e "$ready" ]] || { network=bridge proxy=https://proxy.golang.org golang mod download && touch "$ready"; }
+}
 
 fetch() {
-  local ready="$gocache/mod/openwaf-$(sha256sum "$root/go.sum" | cut -c1-16)" # the libraries, since the rest runs offline
-  [[ -e "$ready" ]] || { network=bridge proxy=https://proxy.golang.org golang mod download && touch "$ready"; }
   while read -r sum name; do
     file="$cache/traffic/$name"
     if ! echo "$sum  $file" | sha256sum -c --status 2>/dev/null; then
@@ -105,7 +109,7 @@ case "${1:-}" in
     run="$(mktemp -d "$cache/data/run-XXXXXX")"; trap 'rm -rf "$run"' EXIT
     lab texts "/lab/data/$(basename "$run")" "${2:-/lab/results/latest}" /lab/traffic ;;
   seeds) # the shop of internal/sim with other visitors each time
-    mkdir -p "$cache/results/latest"
+    libraries; mkdir -p "$cache/results/latest"
     OPENWAF_SEEDS="${2:-40}" golang test ./internal/sim -run ManySeeds -v -timeout 2h -count 1 | tee /dev/stderr | sed -n 's/.*RESULT //p' > "$cache/results/latest/seeds.jsonl" ;;
   up) docker compose -f "$root/lab/compose.yaml" up -d --wait ${2:-} ;;
   down) docker compose -f "$root/lab/compose.yaml" down -v ;;

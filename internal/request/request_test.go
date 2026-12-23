@@ -287,6 +287,8 @@ func TestTextNextToACompressedBody(t *testing.T) {
 		"after raw deflate":     {[]byte("\x03\x00" + attack), "deflate", form, true},
 		"after a part":          {append(zip(part("id", "1")+"--x--\r\n", ""), "\r\n"+part("id", attack[4:])+"--x--\r\n"...), "gzip", multi, true},
 		"without a type":        {append(zip("id=1", ""), attack...), "gzip", "", true},
+		"short, after nothing":  {append(zip("", ""), "&id=1'UNION"...), "gzip", form, true},
+		"short, in the name":    {zip("id=1", "&id=1'UNION"), "gzip", form, true},
 		"an ordinary form":      {zip("id=1&name=ann&note=a longer text with words in it, again and again", ""), "gzip", form, false},
 		"an ordinary upload":    {zip(part("id", "1")+"--x--\r\n", ""), "gzip", multi, false},
 		"stored without change": {stored("a=1&id=1&note=a+short+one&b=2"), "gzip", form, false},
@@ -341,7 +343,8 @@ func TestOddMultipartHeaders(t *testing.T) {
 	}
 	for _, disp := range []string{
 		`form-data; name="id"; a b`, `form-data; name="id"; ;`, `form-data; name="x"; name="id"`, `form-data; name='id'`, `form-data; x="1`, `form-data`, ``,
-		`form-data; name="id"; filename*=UTF-8''1`,
+		`form-data; name="id"; filename*=UTF-8''1`, `form-data; name="id"; filename=""`, `form-data; name="id"; filename ="1"`,
+		`form-data; x="a\\"; name="q"; y="; name=id; z="`,
 	} {
 		p := Parse(post("multipart/form-data; boundary=x", body(disp)), limit)
 		values := []string{}
@@ -350,18 +353,19 @@ func TestOddMultipartHeaders(t *testing.T) {
 				values = append(values, f.Value)
 			}
 		}
-		if !slices.Contains(values, attack) || !slices.Contains(p.Ambiguities, "bad_multipart") && !strings.Contains(disp, "filename*") {
+		if !slices.Contains(values, attack) || !slices.Contains(p.Ambiguities, "bad_multipart") && !strings.Contains(disp, "filename") {
 			t.Errorf("%s: %q %v", disp, values, p.Ambiguities)
 		}
 	}
-	for _, disp := range []string{`form-data; name="id"`, `form-data; name=id`, `form-data; name="it's"`, `form-data; name="a"; filename="x.txt"`, `form-data; name="a"; filename="x.txt"; filename*=UTF-8''x.txt`} {
+	for _, disp := range []string{`form-data; name="a"; filename="my \"best\" one's x.txt"`, `form-data; name="a"; filename="C:\Users\ann\x.txt"`, `form-data; name="id"`, `form-data; name=id`, `form-data; name="it's"`, `form-data; name="a"; filename="x.txt"`, `form-data; name="a"; filename="x.txt"; filename*=UTF-8''x.txt`} {
 		if p := Parse(post("multipart/form-data; boundary=x", body(disp)), limit); len(p.Ambiguities) > 0 {
 			t.Errorf("%s: %v", disp, p.Ambiguities)
 		}
 	}
 	for ct, odd := range map[string]bool{
 		"multipart/form-data; boundary=x; boundary=y": true, "multipart/form-data; boundary=x; Boundary*=y": true, "multipart/form-data; charset=utf-8; boundary=x": false,
-		"multipart/form-data; boundary=x; ": false,
+		"multipart/form-data; boundary=x; ": false, "multipart/form-data;boundary=\"x\"": false, "multipart/form-data; Boundary=x": false,
+		"multipart/form-data; xboundary=y; boundary=x": true, "multipart/form-data; boundary; a=y; boundary=x": true,
 	} {
 		if p := Parse(post(ct, body(`form-data; name="id"`)), limit); slices.Contains(p.Ambiguities, "bad_multipart") != odd {
 			t.Errorf("%s: %v", ct, p.Ambiguities)
@@ -376,10 +380,48 @@ func TestCharacterSets(t *testing.T) {
 		"application/json; charset=utf-16": true, "application/x-www-form-urlencoded;charset='utf-32le'": true, "multipart/form-data; boundary=x; charset=cp500": true,
 		"application/x-www-form-urlencoded": false, "application/x-www-form-urlencoded; charset=UTF-8": false, "application/x-www-form-urlencoded; charset=\"utf-8\"": false,
 		"application/x-www-form-urlencoded; charset=iso-8859-15": false, "application/x-www-form-urlencoded; charset=windows-1252": false,
+		"application/x-www-form-urlencoded; charset*=utf-8''ibm037": true, "application/x-www-form-urlencoded; charset=cp037": true, "application/x-www-form-urlencoded; charset=cp1200": true,
+		"application/x-www-form-urlencoded; charset=x-sjis": false, "application/x-www-form-urlencoded; charset=ms932": false, "application/x-www-form-urlencoded; charset=ks_c_5601-1987": false,
+		"application/x-www-form-urlencoded; charset=tis-620": false, "application/x-www-form-urlencoded; charset=gb_2312-80": false, "application/x-www-form-urlencoded; charset=x-gbk": false,
+		"application/x-www-form-urlencoded; charset=cp866": false, "application/x-www-form-urlencoded; charset=KOI8-R": false,
 		"application/x-www-form-urlencoded; charset=Shift_JIS": false, "application/x-www-form-urlencoded; charset=GBK": false, "application/x-www-form-urlencoded; charset=": false,
 	} {
 		if p := Parse(post(ct, `a=1`), limit); slices.Contains(p.Ambiguities, "encoded_body") != odd {
 			t.Errorf("%s: %v", ct, p.Ambiguities)
 		}
+	}
+}
+
+// Where one app sees the end, another reads on.
+func TestPartsThatOnlySomeSee(t *testing.T) {
+	const attack = "1 UNION SELECT 1"
+	part := func(name, value string) string {
+		return "--x\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n"
+	}
+	for name, body := range map[string]string{
+		"after the end":           part("a", "1") + "--x--\r\n" + part("id", attack) + "--x--\r\n",
+		"with other line endings": part("a", "1\n--x\nContent-Disposition: form-data; name=\"id\"\n\n"+attack) + "--x--\r\n",
+		"in a file":               "--x\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nhi\n--x\nContent-Disposition: form-data; name=\"id\"\n\n" + attack + "\r\n--x--\r\n",
+	} {
+		if p := Parse(post("multipart/form-data; boundary=x", body), limit); !slices.Contains(p.Ambiguities, "bad_multipart") {
+			t.Errorf("%s: %v %+v", name, p.Ambiguities, p.Fields)
+		}
+	}
+	for name, c := range map[string]struct{ ct, body, flag string }{
+		"base64":           {"multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"a\"\r\nContent-Transfer-Encoding: base64\r\n\r\nMQ==\r\n--x--\r\n", "encoded_body"},
+		"quoted-printable": {"multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"a\"\r\nContent-Transfer-Encoding: Quoted-Printable\r\n\r\n=31\r\n--x--\r\n", "encoded_body"},
+		"a part in ibm037": {"multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"a\"\r\nContent-Type: text/plain; charset=ibm037\r\n\r\n1\r\n--x--\r\n", "encoded_body"},
+		"an old client":    {"multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"a\"\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n1\r\n--x--\r\n", ""},
+		"an empty file":    {"multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"a\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--x--\r\n", ""},
+		"parts of a mail":  {"multipart/related; boundary=x", "--x\r\nContent-Type: application/json\r\n\r\n{}\r\n--x\r\nContent-Type: image/png\r\n\r\nabc\r\n--x--\r\n", ""},
+	} {
+		p := Parse(post(c.ct, c.body), limit)
+		if (c.flag == "" && len(p.Ambiguities) > 0) || (c.flag != "" && !slices.Contains(p.Ambiguities, c.flag)) {
+			t.Errorf("%s: %v", name, p.Ambiguities)
+		}
+	}
+	long := strings.Repeat("long text ", 10_000)
+	if p := Parse(post("multipart/form-data; boundary=x", part("text", long+attack)+"--x--\r\n"), limit); len(p.Ambiguities) > 0 || !strings.HasSuffix(find(p, "form", "text")[0], attack) {
+		t.Errorf("%v", p.Ambiguities)
 	}
 }
