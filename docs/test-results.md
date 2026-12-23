@@ -1,6 +1,6 @@
 # Test results
 
-Written by `scripts/lab report` with version db643ce. [lab/README.md](../lab/README.md) says how it is measured, how to repeat it, and what it doesn't show.
+Written by `scripts/lab report` with version 98d5857 for the real apps and the attack tools, and b462cac for the rest. [lab/README.md](../lab/README.md) says how it is measured, how to repeat it, and what it doesn't show.
 
 ## Recorded traffic of 100 real websites
 
@@ -29,21 +29,35 @@ Nine days of learning and three of measuring, with regulars and newcomers who re
 | App | Requests | Refused while learning | Refused afterwards | Visitors who met a refusal |
 |---|---|---|---|---|
 | DVWA | 33,867 | 0 of 25,689 | 0 of 8,178 | 0 of 200 |
-| Gitea | 45,862 | 0 of 35,444 | 0 of 10,418 | 0 of 200 |
-| Juice Shop | 62,851 | 0 of 47,777 | 0 of 15,074 | 0 of 200 |
-| MediaWiki | 25,347 | 1 of 19,084 (0.0052%) | 0 of 6,263 | 0 of 200 |
-| WordPress | 27,267 | 0 of 21,881 | 0 of 5,386 | 0 of 200 |
+| Gitea | 46,607 | 0 of 35,813 | 0 of 10,794 | 0 of 200 |
+| Juice Shop | 62,851 | 2 of 47,777 (0.0042%) | 0 of 15,074 | 0 of 200 |
+| MediaWiki | 26,223 | 0 of 19,922 | 2 of 6,301 (0.032%) | 2 of 200 |
+| WordPress | 28,423 | 0 of 22,792 | 0 of 5,631 | 0 of 200 |
 
 | Attacks on fields with this rule, each by someone new | Refused by openwaf | Would be refused by the OWASP rules |
 |---|---|---|
-| Numbers, IDs, single words | 1,156 of 1,156 (100%) | 1,108 of 1,156 (96%) |
-| Short text | 552 of 562 (98%) | 539 of 562 (96%) |
-| Free text | 83 of 88 (94%) | 85 of 88 (97%) |
-| Not blocking yet | 843 of 1,033 (82%) | 1,001 of 1,033 (97%) |
-| No rule | 114 of 161 (71%) | 157 of 161 (98%) |
-| All together | 2,748 of 3,000 (92%) | 2,890 of 3,000 (96%) |
+| Numbers, IDs, single words | 1,140 of 1,140 (100%) | 1,097 of 1,140 (96%) |
+| Short text | 546 of 554 (99%) | 530 of 554 (96%) |
+| Free text | 85 of 89 (96%) | 86 of 89 (97%) |
+| Not blocking yet | 968 of 1,047 (92%) | 1,010 of 1,047 (96%) |
+| No rule | 104 of 170 (61%) | 165 of 170 (97%) |
+| All together | 2,843 of 3,000 (95%) | 2,888 of 3,000 (96%) |
 
-**Attackers who keep trying from one address:** 100 of 100 were blocked altogether, half of them within 7 requests. Of 200 attacks each, half of them got nothing past openwaf.
+**Attackers who keep trying from one address:** 100 of 100 were blocked altogether, half of them within 8 requests. Of 200 attacks each, half of them got nothing past openwaf.
+
+## Attackers who send nothing odd
+
+Twenty addresses take turns, one request a second each, until all of them are blocked. First they try a list of 10,000 leaked passwords, then they open one record after another. Someone else looks in the source of a page, and someone uses the password from `/.env`, which openwaf made up.
+
+| App | Passwords tried | Records opened | Followed the comment in the page | Used the made-up password |
+|---|---|---|---|---|
+| DVWA | 76 | 500 (users, by number) | blocked | blocked, and so was whoever fetched it |
+| Gitea | 77 | 413 (issues through the API, by number) | gets none* | blocked, and so was whoever fetched it |
+| Juice Shop | 140 | 500 (other people's baskets, by number) | blocked | blocked, and so was whoever fetched it |
+| MediaWiki | 76 | 520 (old versions of pages, by number) | blocked | blocked, and so was whoever fetched it |
+| WordPress | 86 | 290 (posts through the API, by number) | blocked | blocked, and so was whoever fetched it |
+
+\* The app forbids changes to its pages (`no-transform`), and openwaf respects that.
 
 ## Attack tools
 
@@ -51,20 +65,20 @@ Each tool attacks an app directly, and then through openwaf's own container with
 
 | Tool | Target | Without openwaf | With openwaf |
 |---|---|---|---|
-| nuclei | WordPress | **CVE-2026-63030, CVE-2026-64638**, and 0 remarks | nothing serious, 0 remarks |
-| nuclei | MediaWiki | nothing serious, 0 remarks | nothing serious, 0 remarks |
-| nuclei | Gitea | **gitea-public-signup**, and 2 remarks | nothing serious, 0 remarks |
 | nuclei | DVWA | **dvwa-default-login, dvwa-setup**, and 0 remarks | nothing serious, 0 remarks |
-| nuclei | Juice Shop | nothing serious, 0 remarks | nothing serious, 0 remarks |
+| nuclei | Gitea | **gitea-public-signup**, and 2 remarks | nothing serious, 0 remarks |
+| nuclei | MediaWiki | nothing serious, 0 remarks | nothing serious, 0 remarks |
+| nuclei | WordPress | **CVE-2026-63030, CVE-2026-64638, CVE-2026-93485**, and 0 remarks | nothing serious, 0 remarks |
+| nuclei | Juice Shop | nothing serious, 1 remarks | nothing serious, 0 remarks |
+| sqlmap | DVWA, user ID | found the hole, stole 5 records | found nothing |
+| sqlmap | DVWA, user ID; disguised, new address each time | found the hole, stole 5 records | found nothing |
 | sqlmap | Juice Shop, search | found the hole, stole nothing, out of time | found nothing |
 | sqlmap | Juice Shop, search; disguised, new address each time | found the hole, stole nothing | found nothing |
 | sqlmap | Juice Shop, login | found the hole, stole 3 records | found nothing |
 | sqlmap | Juice Shop, login; disguised, new address each time | found the hole, stole 3 records | found nothing |
-| sqlmap | DVWA, user ID | found the hole, stole 5 records | found nothing |
-| sqlmap | DVWA, user ID; disguised, new address each time | found the hole, stole 5 records | found nothing |
+| zap | DVWA | **External Redirect, SQL Injection**, and 28 remarks | nothing serious, 11 remarks |
+| zap | WordPress | **Apache HTTP Server Version with Known Vulnerabilities, PHP Version with Known Vulnerabilities**, and 20 remarks | **Apache HTTP Server Version with Known Vulnerabilities, PHP Version with Known Vulnerabilities**, and 11 remarks |
 | zap | Juice Shop | **SQL Injection**, and 5 remarks | nothing serious, 7 remarks |
-| zap | DVWA | **External Redirect, SQL Injection**, and 28 remarks | nothing serious, 25 remarks |
-| zap | WordPress | **Apache HTTP Server Version with Known Vulnerabilities, PHP Version with Known Vulnerabilities**, and 19 remarks | **Apache HTTP Server Version with Known Vulnerabilities, PHP Version with Known Vulnerabilities**, and 18 remarks |
 
 The remarks that remain are about the app itself, such as missing headers. A firewall doesn't change those, nor the version numbers that an app mentions.
 
