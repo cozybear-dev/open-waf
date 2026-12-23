@@ -79,11 +79,13 @@ An **item** is what the variable part of an address stands for: `/orders/1841`, 
 - [x] **4. Items**: the same.
 - [x] **5. Status, explain, settings, documentation.**
 - [x] **6. Lab**: attackers for each, honest traffic again, results.
-- [ ] **7. Independent review, fixes, final run.**
+- [x] **7. Independent review, fixes, final run.**
 
 ## What changed along the way
 
 - Pages that few people use share one limit. Without that, a harvester takes the road nobody else does.
 - What is normal for sign-ins is learned in the proxy (`logins.json`), not by the tuner: it is one number per page.
-- Two independent reviews found 42 defects, among them several that would have locked out a school or an office. Each has a test now. The main lessons: count people as well as requests at an address; never blame anyone on a page where nobody has got in yet; never let what another website can send count against a visitor; and give everyone who opens bait in a browser one mistake.
+- Four rounds of independent review found 58 defects, among them several that would have locked out a school or an office. Each has a test now, but the last round of fixes was not reviewed again. The main lessons: count people as well as requests at an address; never blame anyone on a page where nobody has got in yet; never let what another website can send count against a visitor; give everyone who opens bait in a browser one mistake; and never block an address for what one person there does, or many together.
 - `login_failure` works as in the design. Apps that ask for the password again or send people back to the sign-in page don't need it.
+- The lab refused two visitors of Juice Shop for `--` in a random session code. That mistake was older than this step. Long codes that mix capitals, small letters and digits no longer count as SQL.
+- Test runs took all the memory of the machine they ran on. `scripts/go` and `scripts/lab` have limits now, and the lab does one app at a time.
