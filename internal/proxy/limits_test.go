@@ -115,13 +115,19 @@ func login(p *Proxy, at, addr, user, pass string, hdr ...string) (status int, bo
 	return w.Code, w.Body.String()
 }
 
-// inUse makes a page known as one where people sign in: someone mistypes, gets in,
-// and does so again later.
+// homes are where the people live who use a site already. What only one of them
+// shows says little about how a page answers.
+var homes = []string{"198.51.100.77", "198.51.101.77", "198.51.102.77"}
+
+// inUse makes a page known as one where people sign in: they mistype, get in, and
+// do so again later.
 func inUse(p *Proxy, c *clock, pages ...string) {
 	for range 2 {
 		for _, at := range pages {
-			login(p, at, "198.51.100.77", "somebody", "typo")
-			login(p, at, "198.51.100.77", "somebody", "right")
+			for _, home := range homes {
+				login(p, at, home, "somebody at "+home, "typo")
+				login(p, at, home, "somebody at "+home, "right")
+			}
 		}
 		c.advance(2 * time.Minute)
 	}

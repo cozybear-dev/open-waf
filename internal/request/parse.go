@@ -389,9 +389,7 @@ var (
 	// Character sets in which the signs that attacks need are the same bytes.
 	reLikeASCII = regexp.MustCompile(`^(utf-?8(-sig)?|(us-)?ascii|ansi-x3\.4-19\d\d|(iso-?8859-?|latin-?)\d{1,2}|(windows|cp|ms|ibm)-?(437|720|737|775|85[0-8]|86[0-69]|874|932|936|943|949|950|125[0-8])|(cs)?(windows|cp|ms)-?31j|gb-?2312(-80)?|gbk|gb-?18030|koi8-(r|u|ru)|euc-(jp|kr|cn|tw)|shift-?jis|sjis|big5(-hkscs)?|ks-?c-?5601(-1987)?|tis-?620|mac-?(roman|cyrillic)|macintosh|unicode-1-1-utf-8)$`)
 	reFolded    = regexp.MustCompile(`(?i)content-[a-z-]+\s*:`)
-	reFileParam = regexp.MustCompile(`(?i)([;,\s])filename(\*?)=("(?:\\"|[^"])*"|[^;]*)`)
 	reNamed     = regexp.MustCompile(`(?i)name[*0-9]*\s*=`)
-	reOwnName   = regexp.MustCompile(`(?i)(?:^|[;,\s])name\s*=\s*(?:"((?:\\"|[^"])*)"|([^;,\s"']+))`)
 	reInFile    = regexp.MustCompile(`(?i)[;"']\s*name\s*=`)
 	reNames     = regexp.MustCompile(`(?i)(?:^|[;,\s])(name|filename)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]*))`)
 )
@@ -420,48 +418,100 @@ func loosestBoundary(h string) string {
 	return strings.TrimRight(v, " \t")
 }
 
+// param is one part of a header: name="id".
+type param struct {
+	key, value, raw string
+	direct          bool // no space before the equals sign
+}
+
+// params splits a header at the semicolons that aren't within quotes. In those,
+// only \" stands for something else: browsers write C:\files\a.txt as it is.
+func params(line string) (out []param) {
+	for line != "" {
+		end, quoted := len(line), false
+		for i := 0; i < len(line); i++ {
+			if c := line[i]; c == '"' && (i == 0 || !quoted || line[i-1] != '\\') {
+				quoted = !quoted
+			} else if c == ';' && !quoted {
+				end = i
+				break
+			}
+		}
+		raw := line[:end]
+		line = strings.TrimPrefix(line[end:], ";")
+		key, v, ok := strings.Cut(raw, "=")
+		x := param{key: strings.ToLower(strings.TrimSpace(key)), raw: raw, direct: ok && key == strings.TrimRight(key, " \t")}
+		if v = strings.TrimSpace(v); strings.HasPrefix(v, `"`) {
+			v = v[1:]
+			for i := 0; i <= len(v); i++ {
+				if i == len(v) || v[i] == '"' && (i == 0 || v[i-1] != '\\') {
+					v = v[:i]
+					break
+				}
+			}
+			v = strings.ReplaceAll(v, `\"`, `"`)
+		}
+		x.value = v
+		out = append(out, x)
+	}
+	return out
+}
+
 // disposition reads the name and the file name in the header of a part. clear is
-// false if apps could differ in the name: each looks for it in its own way, and
-// some find it within quotes or in another word. field is true if some take the
-// content for the value of a field, and not for a file: not all know filename*,
-// or a space before the equals sign.
+// false if apps could differ in the name, or in whether it is a file: each looks
+// for them in its own way, and some find them within quotes or in another word.
+// field is true if some take the content for the value of a field: not all know
+// filename*, or a space before the equals sign.
 func disposition(h http.Header) (name, file string, isFile, field, clear bool) {
 	lines := h.Values("Content-Disposition")
 	line := strings.Join(lines, "; ")
-	odd := len(lines) != 1
-	plain := false
-	rest := reFileParam.ReplaceAllStringFunc(line, func(s string) string {
-		m := reFileParam.FindStringSubmatch(s)
-		v := strings.TrimSpace(m[3])
-		if len(v) > 1 && v[0] == '"' {
-			v = strings.ReplaceAll(v[1:len(v)-1], `\"`, `"`)
+	clear = len(lines) == 1
+	plain, seen := false, map[string]bool{}
+	for i, x := range params(line) {
+		if i == 0 && x.value == "" {
+			continue // form-data
 		}
-		odd = odd || reInFile.MatchString(m[3])
-		if isFile = true; m[2] == "" {
-			file, plain = v, true
-		} else if !plain {
-			_, v, _ = strings.Cut(v, "''")
-			if file, _ = url.PathUnescape(v); file == "" {
-				file = v
+		clear = clear && !seen[x.key]
+		seen[x.key] = x.key == "name" || x.key == "filename" || x.key == "filename*"
+		switch x.key {
+		case "name":
+			name = x.value
+		case "filename":
+			file, isFile = x.value, true
+			plain = x.direct
+			clear = clear && !reInFile.MatchString(x.raw)
+		case "filename*":
+			if isFile = true; file == "" {
+				_, v, _ := strings.Cut(x.value, "''")
+				if file, _ = url.PathUnescape(v); file == "" {
+					file = v
+				}
+			}
+			clear = clear && !reInFile.MatchString(x.raw)
+		default:
+			clear = clear && !reNamed.MatchString(x.raw)
+		}
+	}
+	if strings.HasPrefix(name, "=?") { // some write names with accents like this, and some apps read it
+		plainName, err := new(mime.WordDecoder).DecodeHeader(name)
+		name, clear = plainName, clear && err == nil
+	}
+	if name == "" || strings.ContainsAny(name, `\"`) || name[0] == '\'' || strings.Contains(name, "=?") {
+		clear = false
+	}
+	if _, all, err := mime.ParseMediaType(line); err == nil {
+		if _, ok := all["filename"]; ok != isFile || all["name"] != name && !strings.HasPrefix(all["name"], "=?") {
+			clear = false
+		}
+	}
+	if !clear { // as loosely as the loosest app: the last one counts
+		for _, m := range reNames.FindAllStringSubmatch(line, 8) {
+			if v := m[2] + m[3] + m[4]; strings.EqualFold(m[1], "name") {
+				name = v
 			}
 		}
-		return m[1]
-	})
-	if m := reOwnName.FindStringSubmatch(rest); m != nil {
-		name = strings.ReplaceAll(m[1]+m[2], `\"`, `"`)
 	}
-	if name != "" && !odd && len(reNamed.FindAllString(rest, 2)) == 1 && !strings.ContainsAny(name, `\"`) && !strings.Contains(name, "=?") {
-		return name, file, isFile, !plain || file == "", true
-	}
-	// As loosely as the loosest app: the last one counts.
-	for _, m := range reNames.FindAllStringSubmatch(line, 8) {
-		if v := m[2] + m[3] + m[4]; strings.EqualFold(m[1], "name") {
-			name = v
-		} else {
-			file, isFile = v, true
-		}
-	}
-	return name, file, isFile, true, false
+	return name, file, isFile, !clear || !plain || file == "", clear
 }
 
 // bodyType reads a Content-Type header as generously as most apps do. Rejecting
@@ -624,7 +674,7 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 	}
 	if p.formData { // some apps take another boundary, and find parts where this one has none
 		first, last := bytes.Index(b, []byte("--"+boundary)), bytes.LastIndex(b, []byte("--"+boundary+"--"))
-		if first > 0 && len(bytes.TrimSpace(b[:first])) > 0 || last >= 0 && len(bytes.TrimSpace(b[last+len(boundary)+4:])) > 0 {
+		if first > 0 && bytes.Contains(append([]byte("\n"), b[:first]...), []byte("\n--")) || last >= 0 && bytes.Contains(b[last+len(boundary)+4:], []byte("\n--")) {
 			bad()
 		}
 	}
@@ -643,7 +693,7 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 			return
 		}
 		key, file, isFile, field, clear := disposition(http.Header(part.Header))
-		if !clear && (p.formData || len(part.Header.Values("Content-Disposition")) > 0) {
+		if !clear && (p.formData || key != "") { // parts of other kinds need no name
 			p.flag("bad_multipart")
 		}
 		for name, all := range part.Header { // some apps take the last of several, or a line that belongs to the one before

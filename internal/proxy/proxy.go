@@ -246,7 +246,7 @@ type call struct {
 	trusted  bool         // from a trusted source
 	opening  *opening     // what the visitor asks to see
 	signIns  []signIn     // attempts to sign in that the app has yet to judge
-	places   []string     // addresses in what they sent
+	places   []lead       // addresses in what they sent
 	at       string       // the page they ask for, however it is written
 	known    bool         // the policy has rules for that page
 	longtime bool         // their cookie is an old one, so they count alone

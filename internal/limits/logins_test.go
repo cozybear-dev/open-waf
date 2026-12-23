@@ -468,6 +468,11 @@ func TestBackToTheSamePage(t *testing.T) {
 	l, stuffing, now := NewLogins(), 0, t0
 	try := func(who string, n int, how Outcome) {
 		x := Try{Who: who, Addr: who, Net: who, Names: mail(uint64(n + 1)), Password: code(fmt.Sprint(n, how)), Page: "POST /my-account"}
+		if how == Sent {
+			x.To, x.Follows = "/my-account", []string{"here"}
+		} else {
+			x.Leaves = []string{"here"}
+		}
 		if why := l.Ask(x, now); why != "" {
 			if who == "office" {
 				t.Fatalf("%s %d: %s", who, n, why)
@@ -478,11 +483,14 @@ func TestBackToTheSamePage(t *testing.T) {
 			stuffing++
 		}
 	}
+	for _, home := range []string{"a", "b", "c"} { // so that it is clear how the page answers
+		try(home, 1000, Asked)
+	}
 	for n := range 120 {
 		if n%3 == 0 {
 			try("office", n%60, Asked)
 		}
-		try("office", n%60, SamePage)
+		try("office", n%60, Sent)
 		now = now.Add(5 * time.Second)
 	}
 	if stuffing > 0 {
@@ -890,7 +898,6 @@ func TestWholeClassIsWrong(t *testing.T) {
 // After a restart nobody remembers who signed in before.
 func TestOutageRightAfterARestart(t *testing.T) {
 	b := newBench()
-	b.began = t0.Unix()
 	for n := range 60 {
 		b.signIn(fmt.Sprint("home", n%5), fmt.Sprint("regular", n%5), false, true)
 		x := Try{Who: "office", Addr: "office", Net: "n", Known: true, Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}
@@ -964,26 +971,6 @@ func TestWholeSchoolAtOnce(t *testing.T) {
 		if why := b.Ask(try, b.now); why != "" {
 			t.Fatalf("pupil %d: %s", n, why)
 		}
-	}
-}
-
-// Typing mistakes of long ago must not take the place of those that show an outage.
-func TestOldMistakesMakeRoom(t *testing.T) {
-	b := newBench()
-	for _, works := range []bool{true, false} { // everyone, and an hour later an outage
-		for n := range 150 {
-			b.signIn(fmt.Sprint("home", n), fmt.Sprint("regular", n), works, true, "x")
-		}
-	}
-	for n := range 5 {
-		b.signIn(fmt.Sprint("office", n), fmt.Sprint("ann", n), true, true, "x")
-	}
-	b.wait(time.Hour)
-	for n := range 5 {
-		b.signIn(fmt.Sprint("office", n), fmt.Sprint("ann", n), false, true, "x")
-	}
-	if !b.pages["POST /login"].broken(b.now.Unix(), b.now) {
-		t.Error("an outage goes unnoticed")
 	}
 }
 

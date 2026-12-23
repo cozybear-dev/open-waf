@@ -345,7 +345,8 @@ func TestOddMultipartHeaders(t *testing.T) {
 		`form-data; name="id"; a b`, `form-data; name="id"; ;`, `form-data; name="x"; name="id"`, `form-data; name='id'`, `form-data; x="1`, `form-data`, ``,
 		`form-data; name="id"; filename*=UTF-8''1`, `form-data; name="id"; filename=""`, `form-data; name="id"; filename ="1"`,
 		`form-data; x="a\\"; name="q"; y="; name=id; z="`,
-		`form-data; x-name="id"; name="safe"`, `form-data; x="name=id"; name="safe"`, `form-data; name="safe"; x="; name=id"`, `form-data; name="=?us-ascii?Q?id?="`,
+		`form-data; name="id"; y="; filename=1; "`, `form-data; name="id"; filename=""; filename="x"`, `form-data; name="id"; y="\"; filename=1; "`, `form-data; name="id"; y=a"; filename="1`,
+		`form-data; x-name="id"; name="safe"`, `form-data; x="name=id"; name="safe"`, `form-data; name="safe"; x="; name=id"`, `form-data; name="=?us-ascii?Q?id?="`, `form-data; name="=?what?Q?id?="`,
 		`form-data; filename="; name=id"; name="safe"`, `form-data; name="safe"; name*=utf-8''id`,
 	} {
 		p := Parse(post("multipart/form-data; boundary=x", body(disp)), limit)
@@ -362,6 +363,7 @@ func TestOddMultipartHeaders(t *testing.T) {
 	for _, disp := range []string{
 		`form-data; name="a"; filename="IMG (1).jpg"; filename*=utf-8''IMG%20(1).jpg`, `form-data; name="a"; filename="it's name=1.csv"`, `form-data; name="a"; filename="my "best" one.txt"`,
 		`form-data; name="a"; filename="r&d, 50% = half; final.txt"; filename*=utf-8''r&d,%2050%25%20=%20half;%20final.txt`, `form-data; name=a; filename=x.txt; filename*=utf-8''x.txt`,
+		`form-data; name="=?utf-8?B?w6lww6llCg==?="`, `form-data; name="a"; filename="; b;c .txt"`, `form-data; name="a"; filename="a.txt"; size=12`,
 		`form-data; filename="x.txt"; name="a"`, `form-data; name="user[name]"`, `form-data; name="a b"`, `form-data;name="a";filename="x.txt"`, `form-data; name="naam="`,
 		`form-data; name="a"; filename="my \"best\" one's x.txt"`, `form-data; name="a"; filename="C:\Users\ann\x.txt"`, `form-data; name="id"`, `form-data; name=id`, `form-data; name="it's"`, `form-data; name="a"; filename="x.txt"`, `form-data; name="a"; filename="x.txt"; filename*=UTF-8''x.txt`} {
 		if p := Parse(post("multipart/form-data; boundary=x", body(disp)), limit); len(p.Ambiguities) > 0 {
@@ -427,6 +429,8 @@ func TestPartsThatOnlySomeSee(t *testing.T) {
 		"two names in a mail":   {"multipart/mixed; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"id\"; NAME=\"safe\"\r\n\r\n1\r\n--x--\r\n", "bad_multipart"},
 		"an old client":         {"multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"a\"\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n1\r\n--x--\r\n", ""},
 		"an empty file":         {"multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"a\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--x--\r\n", ""},
+		"files in a mail":       {"multipart/mixed; boundary=x", "--x\r\nContent-Disposition: attachment; filename=\"scan.pdf\"\r\n\r\nabc\r\n--x\r\nContent-Disposition: inline\r\n\r\nabc\r\n--x--\r\n", ""},
+		"a word before":         {"multipart/form-data; boundary=x", "This is a multi-part message in MIME format.\r\n--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--x--\r\n", ""},
 		"parts of a mail":       {"multipart/related; boundary=x", "--x\r\nContent-Type: application/json\r\n\r\n{}\r\n--x\r\nContent-Type: image/png\r\n\r\nabc\r\n--x--\r\n", ""},
 	} {
 		p := Parse(post(c.ct, c.body), limit)

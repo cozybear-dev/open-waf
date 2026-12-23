@@ -158,16 +158,27 @@ func aside(in *request.Parsed) uint64 {
 	return number(does...)
 }
 
-// placesIn finds the addresses in what someone sent. An app may lead them there.
-func placesIn(in *request.Parsed) (out []string) {
+// lead is an address in what someone sent. An app may take them there.
+type lead struct{ name, to string }
+
+func leadsIn(in *request.Parsed, at *url.URL) (out []lead) {
 	for _, f := range in.Fields {
-		if len(out) < 8 && len(f.Value) < 2000 && (strings.HasPrefix(f.Value, "/") || strings.Contains(f.Value, "://")) {
-			if u, err := url.Parse(f.Value); err == nil {
-				out = append(out, tidy(u.Path))
+		if len(out) < 8 && len(f.Value) < 2000 && f.Loc != "path" && (strings.HasPrefix(f.Value, "/") || strings.Contains(f.Value, "://")) {
+			if to := placeOf(at, f.Value); to != "" {
+				out = append(out, lead{f.Loc + ":" + f.Loose, to})
 			}
 		}
 	}
 	return out
+}
+
+// placeOf is where a link leads from an address, however it is written.
+func placeOf(at *url.URL, link string) string {
+	to, err := at.Parse(link)
+	if err != nil {
+		return ""
+	}
+	return bare(to.Host) + tidy(to.Path)
 }
 
 // tidy writes an address in one way, as there are many for the same one.
@@ -200,13 +211,13 @@ func (p *Proxy) maySignIn(c *call, r *http.Request, in *request.Parsed) *refusal
 		if s.Foreign = p.foreign(r) && !decoy.ByHand(r); s.Foreign {
 			s.Regular, s.Who, s.Addr, s.Net = false, limits.Elsewhere+c.id.Addr, limits.Elsewhere+c.id.Addr, limits.Elsewhere+c.id.Net
 			s.Open = p.partners.open()
-		} else if decoy.CrossSite(r) && !decoy.ByHand(r) { // browsers leave out our cookie then, so there is no telling how many people these are
+		} else if decoy.CrossSite(r) { // browsers leave out our cookie then, so there is no telling how many people these are
 			s.People = max(s.People, 10)
 		}
 		why := p.logins.Ask(s.Try, c.now)
 		if why == "" {
 			c.signIns = append(c.signIns, s)
-			c.places = placesIn(in)
+			c.places = leadsIn(in, &url.URL{Scheme: "http", Host: r.Host, Path: r.URL.Path})
 			continue
 		}
 		c.ev.Reasons = append(c.ev.Reasons, why)
@@ -275,12 +286,26 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 	if len(c.signIns) == 0 {
 		return
 	}
-	location := res.Header.Get("Location")
-	to, err := (&url.URL{Scheme: "http", Host: res.Request.Host, Path: here}).Parse(location)
+	base := &url.URL{Scheme: "http", Host: res.Request.Host, Path: here}
+	location, from := res.Header.Get("Location"), res.Request.Header.Get("Referer")
+	to, err := base.Parse(location)
 	if err != nil || location == "" {
 		to = &url.URL{}
-	} else if to.Path == "" {
-		to.Path = "/"
+	}
+	leads := append(slices.Clone(c.places), lead{"here", placeOf(base, "")})
+	if from != "" {
+		leads = append(leads, lead{"referer", placeOf(base, from)})
+	}
+	for i := range c.signIns {
+		s := &c.signIns[i]
+		s.To = bare(to.Host) + tidy(to.Path)
+		for _, l := range leads {
+			if location != "" && (l.to == s.To || l.name == "referer" && (l.to == "" || from == location)) {
+				s.Follows = append(s.Follows, l.name)
+			} else {
+				s.Leaves = append(s.Leaves, l.name)
+			}
+		}
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	failed, known := p.cfg.LoginFailed(res.StatusCode, to.Path)
@@ -293,34 +318,20 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 		p.judged(c, limits.Denied)
 	case known:
 		p.judged(c, limits.Worked)
-	case status == http.StatusPartialContent, status >= 300 && to.Path == "":
+	case status == http.StatusPartialContent, status >= 300 && (location == "" || err != nil):
 		p.judged(c, limits.Unsure)
 	case status >= 300:
-		from := res.Request.Header.Get("Referer")
-		ref, err := url.Parse(from)
-		cameFrom := from != "" && (from == location || err != nil || bare(ref.Host) == bare(to.Host) && tidy(ref.Path) == tidy(to.Path))
 		signInPage, ticket := reSignIn.MatchString(path.Base(to.Path)), reTicket.MatchString(to.RawQuery)
 		away := !p.hosts.same(to.Host, res.Request.Host)
-		for i := range c.signIns {
-			s := &c.signIns[i]
-			s.To, s.Echo = request.RouteShape(tidy(to.Path)), slices.Contains(c.places, tidy(to.Path))
-			s.Came = err == nil && !cameFrom && strings.Trim(ref.Path, "/") != ""
-		}
 		switch {
 		case reError.MatchString(to.RawQuery):
 			p.judged(c, limits.SentBack)
-		case cameFrom && (away || !signInPage) && to.Path != here:
-			p.judged(c, limits.CameBack)
-		case away && (!signInPage || ticket): // on to where they came from
-			p.judged(c, limits.Worked)
-		case away, signInPage && ticket:
+		case signInPage && away != ticket: // with a ticket for another website, or to start again
 			p.judged(c, limits.Unsure)
-		case signInPage:
+		case signInPage && !away:
 			p.judged(c, limits.SentBack)
-		case to.Path == here: // a form that is on every page, perhaps
-			p.judged(c, limits.SamePage)
 		default:
-			p.judged(c, limits.Worked)
+			p.judged(c, limits.Sent)
 		}
 	case kind == "text/html" && res.Header.Get("Content-Encoding") == "":
 		res.Body = &formSeeker{ReadCloser: res.Body, done: func(found, whole bool) {

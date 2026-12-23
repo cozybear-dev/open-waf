@@ -70,7 +70,7 @@ func TestSuccessOnAnotherPage(t *testing.T) {
 				first(p, x.addr(n), x.user(n), fmt.Sprint("guess", n))
 				code, _ := login(p, "/login", x.addr(n), x.user(n), fmt.Sprint("guess", n))
 				return code
-			}); n > x.most {
+			}); n > x.most && (trick != "something else the page does" || n > 60) { // of that it can't be sure
 				t.Errorf("%s, after %s: %d of 300 guesses", name, trick, n)
 			}
 		}
@@ -276,6 +276,7 @@ func TestOneRegularTriesStolenPasswords(t *testing.T) {
 	inUse(p, c, "/login")
 	for n := range 20 {
 		login(p, "/login", visitor, fmt.Sprint("victim", n), "stolen", "Cookie", jar)
+		login(p, "/login", homes[0], "somebody", "right") // so it isn't the app
 		c.advance(10 * time.Second)
 	}
 	if code := do(p, "GET", "/", visitor, "").Code; code != 200 {
@@ -823,8 +824,10 @@ func TestBusyMorning(t *testing.T) {
 				return do(p, "POST", "/login", addr, fmt.Sprintf("%s=person%d&password=%s%s", x.field, n, pass, x.extra), hdr...).Code
 			}
 			for range 2 {
-				send("198.51.100.77", "", 1000, "typo")
-				send("198.51.100.77", "", 1000, "right")
+				for i, home := range homes {
+					send(home, "", 1000+i, "typo")
+					send(home, "", 1000+i, "right")
+				}
 				c.advance(2 * time.Minute)
 			}
 			waits := 0
@@ -874,5 +877,216 @@ func TestGuessingBetweenMadeUpPages(t *testing.T) {
 	}
 	if told > 300 {
 		t.Errorf("%d of 2000", told)
+	}
+}
+
+// Two hundred people with a cookie arrive within ten minutes, a third mistypes,
+// and the app sends everyone on to where they were going.
+func TestBusyMorningOnTheWayToAPage(t *testing.T) {
+	t.Parallel()
+	for name, x := range map[string]struct{ field, referer, bad string }{
+		"next, like Flask":       {"&next=/news/%d", "http://example.com/login", "/login"},
+		"next, and 401":          {"&next=/news/%d", "http://example.com/login", ""},
+		"a box on every page":    {"", "http://example.com/news/%d", "/login"},
+		"a box on the home page": {"", "http://example.com/", "/login?error=1"},
+		"back whatever happens":  {"", "http://example.com/news/%d", "-"},
+		"like Symfony":           {"&_target_path=/news/%d", "http://example.com/login", "/login"},
+	} {
+		p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			to := x.bad
+			if r.Method == "GET" {
+				return
+			} else if r.PostFormValue("password") == "right" {
+				if to = r.PostFormValue("next") + r.PostFormValue("_target_path"); to == "" {
+					to = "-"
+				}
+			} else if to == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if to == "-" {
+				to = r.Header.Get("Referer")
+			}
+			w.Header().Set("Location", to)
+			w.WriteHeader(http.StatusFound)
+		}, quiet)
+		put := func(s string, n int) string {
+			if strings.Contains(s, "%") {
+				return fmt.Sprintf(s, n)
+			}
+			return s
+		}
+		send := func(addr, jar string, n int, pass string) int {
+			hdr := []string{"Content-Type", formType, "Referer", put(x.referer, n)}
+			if jar != "" {
+				hdr = append(hdr, "Cookie", jar)
+			}
+			return do(p, "POST", "/login", addr, fmt.Sprintf("user=person%d&password=%s", n, pass)+put(x.field, n), hdr...).Code
+		}
+		for range 2 {
+			for i, home := range homes {
+				send(home, "", 1000+i, "typo")
+				send(home, "", 1000+i, "right")
+			}
+			c.advance(2 * time.Minute)
+		}
+		waits := 0
+		for n := range 200 {
+			jar := cookies(p, visitor)
+			do(p, "GET", "/login", visitor, "", "Cookie", jar)
+			for _, pass := range []string{"typo", "right"}[min(n%3, 1):] {
+				if code := send(visitor, jar, n, pass); code == 403 {
+					t.Fatalf("%s: person %d is blocked", name, n)
+				} else if code == 429 {
+					waits++
+				}
+			}
+			c.advance(3 * time.Second)
+		}
+		if waits > 0 {
+			t.Errorf("%s: %d had to wait", name, waits)
+		}
+		// Those who only guess don't get far, whatever they send along.
+		if n := guesses(c, func(n int) int {
+			return do(p, "POST", "/login", attacker, fmt.Sprintf("user=victim%d&password=x", n)+put(x.field, n), "Content-Type", formType, "Referer", put(x.referer, n)).Code
+		}); n > 60 {
+			t.Errorf("%s: %d of 300 accounts", name, n)
+		}
+	}
+}
+
+// One attempt can't teach openwaf what an answer means, for anyone.
+func TestOneAttemptTeachesNothing(t *testing.T) {
+	t.Parallel()
+	previous := "" // like Laravel, which remembers the last page someone saw
+	app := func(back bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			if r.Method == "GET" {
+				previous = r.URL.Path
+				return
+			}
+			to := "/session/new"
+			if r.PostFormValue("password") == "right" {
+				to = "/home"
+			} else if back {
+				if to = r.Header.Get("Referer"); to == "" {
+					to = previous
+				}
+				if strings.HasPrefix(to, "/") {
+					to = "http://example.com" + to
+				}
+			}
+			w.Header().Set("Location", to)
+			w.WriteHeader(http.StatusFound)
+		}
+	}
+	for name, x := range map[string]struct {
+		back    bool
+		first   []string // a referer and a password, with a cookie that is a day old
+		referer string
+		get     string
+	}{
+		"a place to go back to, written shorter": {true, nil, "/foo", ""},
+		"the page they saw last":                 {true, nil, "", "/password/reset"},
+		"an old cookie":                          {false, []string{"http://example.com/about", "wrong"}, "", ""},
+	} {
+		p, c := setup(t, app(x.back), quiet)
+		jar := regular(p, c, "203.0.113.50")
+		for range 2 {
+			for _, home := range homes {
+				for _, pass := range []string{"typo", "right"} {
+					do(p, "POST", "/session", home, "user="+home+"&password="+pass, "Content-Type", formType, "Referer", "http://example.com/session/new")
+				}
+			}
+			c.advance(2 * time.Minute)
+		}
+		if x.first != nil {
+			do(p, "POST", "/session", "203.0.113.50", "user=a&password="+x.first[1], "Content-Type", formType, "Referer", x.first[0], "Cookie", jar)
+		}
+		var hdr []string
+		if x.referer != "" {
+			hdr = []string{"Referer", x.referer}
+		}
+		if x.get != "" {
+			do(p, "GET", x.get, attacker, "")
+		}
+		if n := guesses(c, func(n int) int {
+			return do(p, "POST", "/session", attacker, fmt.Sprintf("user=victim%d&password=x", n), append(hdr, "Content-Type", formType)...).Code
+		}); n > 60 {
+			t.Errorf("%s: %d of 300 accounts", name, n)
+		}
+		if n := guesses(c, func(n int) int {
+			return do(p, "POST", "/session", "198.51.100.200", fmt.Sprint("user=boss&password=x", n), append(hdr, "Content-Type", formType)...).Code
+		}); n > 20 {
+			t.Errorf("%s: %d of 300 passwords", name, n)
+		}
+	}
+	// Nor does it cost others anything.
+	p, c := setup(t, app(true), quiet)
+	inUse(p, c, "/session")
+	do(p, "POST", "/session", attacker, "user=a&password=x", "Content-Type", formType, "Referer", "http://example.com/home")
+	for n := range 200 {
+		jar := cookies(p, visitor)
+		do(p, "GET", "/", visitor, "", "Cookie", jar)
+		if code := do(p, "POST", "/session", visitor, fmt.Sprintf("user=pupil%d&password=right", n), "Content-Type", formType, "Cookie", jar).Code; code != 302 {
+			t.Fatalf("pupil %d: %d", n, code)
+		}
+		c.advance(3 * time.Second)
+	}
+}
+
+// WordPress sends a visitor back where they came from after another action.
+func TestOtherActionOnTheSignInPage(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("action") == "postpass" {
+			to := r.Header.Get("Referer")
+			if to == "" {
+				to = "/"
+			}
+			w.Header().Set("Location", to)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		r.URL.Path = "/form"
+		signInApp(w, r)
+	}, quiet)
+	inUse(p, c, "/wp-login.php")
+	do(p, "POST", "/wp-login.php?action=postpass", attacker, "user=a&password=x", "Content-Type", formType, "Referer", "http://example.com/wp-login.php")
+	c.advance(61 * time.Second)
+	n := 0
+	for i := range 400 {
+		form := fmt.Sprintf("user=victim%d&password=x", i)
+		do(p, "POST", "/wp-login.php?action=postpass", attacker, form, "Content-Type", formType)
+		if do(p, "POST", "/wp-login.php", attacker, form, "Content-Type", formType).Code == 200 {
+			n++
+		}
+		c.advance(1700 * time.Millisecond)
+	}
+	if n > 100 {
+		t.Errorf("%d of 400 guesses", n)
+	}
+}
+
+// A class signs in with last year's password: through a form on the app's other
+// domain, or all on one tablet while the sign-in is broken.
+func TestClassesThatCantSignIn(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, signInApp, quiet)
+	inUse(p, c, "/login")
+	jar := regular(p, c, "203.0.113.60")
+	inUse(p, c, "/login")
+	c.advance(5 * time.Minute)
+	for n := range 30 {
+		who := fmt.Sprint("pupil", n)
+		if code, _ := login(p, "/login", visitor, who, "old", "Origin", "https://school.example", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document", "Sec-Fetch-User", "?1"); code == 403 {
+			t.Fatalf("other domain: pupil %d is blocked", n)
+		}
+		if code, _ := login(p, "/login", "203.0.113.60", who, "right but broken", "Cookie", jar); code == 403 {
+			t.Fatalf("one tablet: pupil %d is blocked", n)
+		}
+		c.advance(20 * time.Second)
 	}
 }

@@ -123,7 +123,8 @@ func TestPasswordThatLooksLikeAFile(t *testing.T) {
 	if n := guesses(c, func(n int) int {
 		body := ""
 		for name, value := range map[string]string{"user": fmt.Sprint("victim", n), "password": "guess"} {
-			body += "--x\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\"\"\r\n\r\n" + value + "\r\n"
+			trick := []string{`; filename=""`, `; y="; filename=x"`}[n%2]
+			body += "--x\r\nContent-Disposition: form-data; name=\"" + name + "\"" + trick + "\r\n\r\n" + value + "\r\n"
 		}
 		return do(p, "POST", "/login", attacker, body+"--x--\r\n", "Content-Type", "multipart/form-data; boundary=x").Code
 	}); n > 14 {
