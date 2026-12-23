@@ -2,6 +2,7 @@ package features
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -120,7 +121,7 @@ func TestEverydayWriting(t *testing.T) {
 		`all came different!" Alice replied`, `"Pat! Where are you?`, `כ"ח`, "--Não precisa", "the door-- Pray", `voice--"Pat!"`, "Alguien --respondió él--, que", "470; et", "atended!; que", `he said "no"; I left`,
 		"See https://a.example/?id=12&lang=en#top :-)", "https://a.example/?x=1&y=2 and /b?c=3&d=4",
 		"https://a.example/it%E2%80%99s-on%E2%80%93off?q=%EF%BC%8C&b=%F0%9F%98%80", "Scan & Print", "https://a.example/?id=5&print=1", "/list?filter%5Bcolor%5D=red&page=2",
-		"OfKStgcjmKehh6--AAn6", "Pk2--f-", "PkBTz--", "3x--Kq_9--", "--aB3", "ern:outfit::jh--8KtRvy", "Shoes | Women", "Well.\n\n> as you said\n\nNo.", "Ross & ¡Oh", "so:--then", `Tom & "Jerry"`, "Home | My Shop",
+		"Pk2--f-", "PkBTz--", "3x--Kq_9--", "--aB3", "ern:outfit::jh--8KtRvy", "Shoes | Women", "Well.\n\n> as you said\n\nNo.", "Ross & ¡Oh", "so:--then", `Tom & "Jerry"`, "Home | My Shop",
 		"si%3D3c80%2Csid%3Dp2334", "a%2Fb", "x%3Ay",
 		"$500-$1000", "80$", "80$.", "US$50", "Thanks ;)", "thanks;-)", "Tom&Jerry", "100%-cotton", "Bonjour ; merci", "Smith &amp; Sons", "caf&eacute; noir",
 		"I <3 you", "it broke </3", "5 < 6", "a <- b", "10 > 9", "=> next", "-> here", "> quoted", "x <= 3",
@@ -201,5 +202,33 @@ func TestLongValuesAreCheap(t *testing.T) {
 		if d := best(unit); d > 12*plain*slowdown {
 			t.Errorf("%q takes %v, plain text %v", unit, d, plain)
 		}
+	}
+}
+
+// One in two hundred random codes has -- in it, and some start with a digit.
+func TestRandomCodes(t *testing.T) {
+	for v, risky := range map[string]bool{
+		"7--_-Q5_k-qgPuAXAAlz": false, "3--fZk29bQxL0aWm-uT": false, "Ab3--9dE_fG--h1J": false, "OfKStgcjmKehh6--AAn6": false,
+		"1--": true, "1--x": true, "1--admin": true, "10--and-1-is-1-or": true, "7--DROPTABLEUSERSNOW": true,
+		"7--_-Q5 k-qgPuAXAAlz": true, "7--_-Q5'k-qgPuAXAAlz": true, "7--Q5kqgPuA": true,
+	} {
+		if _, c, r := Classify(v); r != risky {
+			t.Errorf("%s: risky %t, signs %b", v, r, c)
+		}
+	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	bad := 0
+	for range 200_000 {
+		b := make([]byte, 20)
+		for i := range b {
+			b[i] = digits[rng.IntN(len(digits))]
+		}
+		if _, _, risky := Classify(string(b)); risky {
+			bad++
+		}
+	}
+	if bad > 120 { // those that have no digit or capital letter
+		t.Errorf("%d of 200,000 random codes look risky", bad)
 	}
 }

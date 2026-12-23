@@ -254,6 +254,13 @@ func everyday(s string, i int) bool {
 	return false
 }
 
+// randomCode reports whether a value with these characters is as long and mixed
+// as only chance makes it. What such a code has in it means nothing.
+func randomCode(s string, c Classes) bool {
+	const mixed = Lower | Upper | Digit
+	return c&mixed == mixed && reLongCode.MatchString(s)
+}
+
 // dashed reports whether every -- is a dash between words or before speech. At
 // the end or after a quote, SQL would take it for the start of a comment.
 func dashed(s string) bool {
@@ -332,11 +339,12 @@ func webAddress(s string) bool {
 // Signs of code rather than writing: a path or an option after a command, and a
 // call such as alert("x").
 var (
-	reCommand = regexp.MustCompile(` /[A-Za-z]| -[A-Za-z]| --[A-Za-z]`)
-	reCode    = regexp.MustCompile(`^([0-9]*[A-Za-z_]|--?[A-Za-z0-9_])[\w:./-]*$`) // random codes have -- in them now and then
-	reToken   = regexp.MustCompile(`\S*[/?]\S*[&%]\S*`)
-	reEntity  = regexp.MustCompile(`^&(amp|nbsp|euro|copy|reg|deg|[A-Za-z]{1,2}(acute|grave|circ|uml|cedil|tilde|ring|slash|lig));`)
-	reCall    = regexp.MustCompile(`[A-Za-z0-9_]\(`)
+	reCommand  = regexp.MustCompile(` /[A-Za-z]| -[A-Za-z]| --[A-Za-z]`)
+	reCode     = regexp.MustCompile(`^([0-9]*[A-Za-z_]|--?[A-Za-z0-9_])[\w:./-]*$`) // random codes have -- in them now and then
+	reLongCode = regexp.MustCompile(`^[A-Za-z0-9_-]{16,}$`)
+	reToken    = regexp.MustCompile(`\S*[/?]\S*[&%]\S*`)
+	reEntity   = regexp.MustCompile(`^&(amp|nbsp|euro|copy|reg|deg|[A-Za-z]{1,2}(acute|grave|circ|uml|cedil|tilde|ring|slash|lig));`)
+	reCall     = regexp.MustCompile(`[A-Za-z0-9_]\(`)
 )
 
 // single holds the group of every ASCII character, written as in code.
@@ -510,10 +518,14 @@ func classify(s string) (c Classes) {
 			}
 		}
 	}
-	if strings.Contains(s, "../") || strings.Contains(s, "/*") || (strings.Contains(s, "--") && !(brief && (dashed(s) || reCode.MatchString(s)))) {
+	switch {
+	case strings.Contains(s, "../") || strings.Contains(s, "/*"):
 		c |= Sequence
-	} else if strings.Contains(s, "--") {
+	case !strings.Contains(s, "--") || randomCode(s, c):
+	case brief && (dashed(s) || reCode.MatchString(s)):
 		c |= Everyday
+	default:
+		c |= Sequence
 	}
 	if !brief {
 		return c

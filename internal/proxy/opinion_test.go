@@ -132,17 +132,17 @@ func TestHidingAmongALotOfUnusualText(t *testing.T) {
 	for _, c := range []struct {
 		name, body string
 		seen       features.Classes
-		least      int // of 20
+		least      int // of 60; chance decides, so this is far below what is usual
 	}{
-		{"five long values first", many(5, strings.Repeat("a (b) or so, ", 75)) + "text=" + url.QueryEscape(attack), 0, 9},
-		{"64 short values first", many(64, "a (b)") + "text=" + url.QueryEscape(attack), 0, 15},
-		{"in the middle of a long text", "text=" + url.QueryEscape(strings.Repeat("it's Ann's ", 210)+attack+strings.Repeat("it's Ann's ", 210)), 0, 9},
-		{"the same, where people use apostrophes", "text=" + url.QueryEscape(strings.Repeat("it's Ann's ", 210)+attack+strings.Repeat("it's Ann's ", 210)), features.Apostrophe, 20},
+		{"five long values first", many(5, strings.Repeat("a (b) or so, ", 75)) + "text=" + url.QueryEscape(attack), 0, 36},
+		{"64 short values first", many(64, "a (b)") + "text=" + url.QueryEscape(attack), 0, 45},
+		{"in the middle of a long text", "text=" + url.QueryEscape(strings.Repeat("it's Ann's ", 210)+attack+strings.Repeat("it's Ann's ", 210)), 0, 24},
+		{"the same, where people use apostrophes", "text=" + url.QueryEscape(strings.Repeat("it's Ann's ", 210)+attack+strings.Repeat("it's Ann's ", 210)), features.Apostrophe, 60},
 	} {
 		p, _ := setup(t, shop)
 		suggest(t, p, policy.Score, c.seen)
 		stopped := 0
-		for i := range 20 {
+		for i := range 60 {
 			addr := fmt.Sprintf("198.51.100.%d", i+1)
 			if do(p, "POST", "/comments", addr, c.body, "Content-Type", "application/x-www-form-urlencoded").Code == 403 {
 				stopped++
@@ -151,7 +151,7 @@ func TestHidingAmongALotOfUnusualText(t *testing.T) {
 			}
 		}
 		if stopped < c.least {
-			t.Errorf("%s: %d of 20 stopped", c.name, stopped)
+			t.Errorf("%s: %d of 60 stopped", c.name, stopped)
 		}
 	}
 }
