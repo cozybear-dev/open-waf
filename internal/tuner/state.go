@@ -119,6 +119,8 @@ type state struct {
 	Items      map[string]*limit    `json:"items,omitempty"`      // how much visitors may open
 	Temporary  []Temporary          `json:"temporary,omitempty"`
 	Added      map[string]time.Time `json:"added,omitempty"` // when bait and exclusions were
+
+	fixed []string // pages whose limit the operator had set, in case the rest got lost
 }
 
 func newState() *state {
@@ -155,7 +157,8 @@ func loadState(path string) (*state, bool, error) {
 type operator struct {
 	Frozen bool                 `json:"frozen,omitempty"`
 	Pins   []string             `json:"pins,omitempty"`
-	Alone  map[string]time.Time `json:"alone,omitempty"` // fields without a second opinion, and until when
+	Alone  map[string]time.Time `json:"alone,omitempty"`  // fields without a second opinion, and until when
+	Limits []string             `json:"limits,omitempty"` // pages whose limit they have set
 }
 
 func (s *state) decided() operator {
@@ -169,6 +172,11 @@ func (s *state) decided() operator {
 				o.Alone = map[string]time.Time{}
 			}
 			o.Alone[k] = at
+		}
+	}
+	for _, page := range sortedKeys(s.Items) {
+		if s.Items[page].Fixed {
+			o.Limits = append(o.Limits, page)
 		}
 	}
 	return o
@@ -186,7 +194,7 @@ func (s *state) obey(path string) error {
 	if err != nil {
 		return err
 	}
-	s.Frozen = o.Frozen
+	s.Frozen, s.fixed = o.Frozen, o.Limits
 	for k, l := range s.Rules {
 		l.Pinned = slices.Contains(o.Pins, k)
 		if at := o.Alone[k]; at.After(l.Alone) {

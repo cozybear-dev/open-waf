@@ -58,12 +58,18 @@ func (t *Tuner) limits() map[string]policy.Items {
 func equal(a, b policy.Items) bool { return a.Max == b.Max && maps.Equal(a.Own, b.Own) }
 
 // editedLimits takes over what the operator has changed in the policy file, which
-// is what differs from the copy in the history.
+// is what differs from the copy in the history. They may have raised the version
+// too, and then it is the copy before that.
 func (t *Tuner) editedLimits() {
 	ours := t.policy.Items
-	s := policy.NewStore(t.historyPath(t.policy.Version))
-	if _, err := os.Stat(t.historyPath(t.policy.Version)); err == nil && s.Reload() == nil {
-		ours = s.Current().Items
+	for v := t.policy.Version; v > max(0, t.policy.Version-10_000); v-- {
+		if _, err := os.Stat(t.historyPath(v)); err != nil {
+			continue
+		}
+		if s := policy.NewStore(t.historyPath(v)); s.Reload() == nil {
+			ours = s.Current().Items
+		}
+		break
 	}
 	for page := range ours {
 		if _, ok := t.policy.Items[page]; !ok {
@@ -75,6 +81,11 @@ func (t *Tuner) editedLimits() {
 			t.setLimit(page, &limit{Items: x, Fixed: true})
 		} else if t.st.Items[page] == nil { // our memory is behind, or gone
 			t.setLimit(page, &limit{Items: x})
+		}
+	}
+	for _, page := range t.st.fixed {
+		if l := t.st.Items[page]; l != nil && l.Max > 0 {
+			l.Fixed = true
 		}
 	}
 }

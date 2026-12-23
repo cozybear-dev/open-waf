@@ -266,16 +266,24 @@ func TestPagesThatFewPeopleUse(t *testing.T) {
 
 // What the operator writes in the policy file stays.
 func TestLimitSetByHand(t *testing.T) {
-	s := newSite(t)
-	s.orderDays(6, 60, nil)
-	pol := *s.pol.Current()
-	pol.Items = map[string]policy.Items{orders: {Max: 500, Own: map[string]int{"a_partner": 9000}}}
-	b, _ := json.Marshal(pol)
-	os.WriteFile(filepath.Join(s.cfg.DataDir, "policy", "current.json"), b, 0o600)
-	s.restart()
-	s.orderDays(12, 60, nil)
-	if l := s.pol.Current().Items[orders]; l.Max != 500 || l.Own["a_partner"] != 9000 {
-		t.Errorf("%+v\n%s", l, s.log())
+	for _, raise := range []int{0, 1, 40} { // the version, which some people do too
+		t.Run(fmt.Sprint("version raised by ", raise), func(t *testing.T) {
+			s := newSite(t)
+			s.orderDays(6, 60, nil)
+			pol := *s.pol.Current()
+			pol.Version += raise
+			pol.Items = map[string]policy.Items{orders: {Max: 500, Own: map[string]int{"a_partner": 9000}}}
+			b, _ := json.Marshal(pol)
+			os.WriteFile(filepath.Join(s.cfg.DataDir, "policy", "current.json"), b, 0o600)
+			s.restart()
+			s.orderDays(6, 60, nil)
+			os.WriteFile(s.tuner.statePath(), []byte("{broken"), 0o600) // what they decided is kept apart
+			s.restart()
+			s.orderDays(6, 60, nil)
+			if l := s.pol.Current().Items[orders]; l.Max != 500 || l.Own["a_partner"] != 9000 {
+				t.Errorf("%+v\n%s", l, s.log())
+			}
+		})
 	}
 }
 

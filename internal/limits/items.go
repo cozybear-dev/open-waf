@@ -385,17 +385,21 @@ const (
 	AllTooFar         // all at the address together have
 )
 
+// Room is what the tuner has set apart for a visitor.
+func Room(l policy.Items, v Visitor) int {
+	if v.Token { // programs change those all the time
+		return l.Own[v.Addr]
+	}
+	return l.Own[v.Key]
+}
+
 // Over reports whether that is more than normal.
 func Over(l policy.Items, v Visitor, c Count) Verdict {
 	most := l.Max
 	if v.Regular {
 		most = RegularShare * l.Max
 	}
-	mine := l.Own[v.Key]
-	if v.Token { // programs change those all the time
-		mine = l.Own[v.Addr]
-	}
-	if (v.Cookie || v.Alone) && c.Own > max(most, mine) {
+	if (v.Cookie || v.Alone) && c.Own > max(most, Room(l, v)) {
 		return OneTooFar
 	}
 	if v.Alone {

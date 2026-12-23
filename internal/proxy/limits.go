@@ -109,14 +109,13 @@ func (p *Proxy) attempts(ref string, r *http.Request, in *request.Parsed) (out [
 		}
 	}
 	page := method(r.Method) + " " + pageOf(in.Others[0])
-	try := limits.Try{Page: page, Named: reSignIn.MatchString(path.Base(page)), Names: names, Password: number(append([]string{"password"}, passwords...)...)}
-	for _, odd := range []string{"too_many_fields", "encoded_body", "oversize", "unread_body", "unread_stream"} {
-		if len(passwords) == 0 && r.Method != http.MethodGet && slices.Contains(in.Ambiguities, odd) && p.logins.Known(page) {
+	try := limits.Try{Page: page, Named: reSignIn.MatchString(path.Base(page)), Names: names, Password: number(append([]string{"password"}, passwords...)...), Once: number("unread", ref), Branch: branch(in)}
+	if slices.ContainsFunc(in.Ambiguities, func(odd string) bool { return slices.Contains(hiding, odd) }) {
+		if try.Partly = len(passwords) > 0; !try.Partly && r.Method != http.MethodGet && p.logins.Known(page) {
 			// Most likely an upload. If the app says that a password is wrong,
 			// it was a sign-in, and it counts.
-			try.Unread, try.Names, try.Password = true, nil, number("unread", ref)
+			try.Unread, try.Names, try.Password = true, nil, try.Once
 			out = append(out, signIn{Try: try})
-			break
 		}
 	}
 	if n := len(slices.Compact(slices.Sorted(slices.Values(passwords)))); n > 1 || len(passwords) == 1 || (n == 1 && p.logins.Known(page)) {
@@ -124,6 +123,51 @@ func (p *Proxy) attempts(ref string, r *http.Request, in *request.Parsed) (out [
 	}
 	if user, pass, ok := r.BasicAuth(); ok && pass != "" {
 		out = append(out, signIn{Try: limits.Try{Page: "Basic", Names: []limits.Name{{Field: "user", Rank: 1, Value: number("account", strings.ToLower(user))}}, Password: number("password", pass)}, basic: true})
+	}
+	return out
+}
+
+// hiding lists the oddities behind which there may be another name and password.
+var hiding = []string{"too_many_fields", "encoded_body", "oversize", "unread_body", "unread_stream", "bad_multipart", "bad_json", "dup_type"}
+
+var (
+	// Fields that tell a page what to do.
+	reDoes = regexp.MustCompile(`^(action|act|do|op|cmd|command|task|mode|func|function|step|form|formid|event|operation|view|option|controller|method)$`)
+	// Those that don't, but say where to go next or in which language.
+	reNext = regexp.MustCompile(`(?i)return|redirect|next|from|back|goto|ur[li]|ref|dest|continue|target|lang|locale`)
+	// What tells one from the other: a name, and not a number or an address.
+	reChoice = regexp.MustCompile(`^[A-Za-z][\w:.\- ]{0,40}$`)
+)
+
+// branch is a number for what a page is asked to do, or 0 if it isn't told.
+// WordPress, for example, has one address for signing in and for sending a new
+// password.
+func branch(in *request.Parsed) uint64 {
+	var does []string
+	for _, f := range in.Fields {
+		if f.Loc != "query" && ((f.Loc != "form" && f.Loc != "json") || !reDoes.MatchString(f.Loose)) {
+			continue
+		}
+		if reChoice.MatchString(f.Value) && !reNext.MatchString(f.Loose) && !reTracking.MatchString(f.Loose) && !slices.Contains(noItems, f.Loose) &&
+			!features.IsToken(f.Value) && !features.PasswordName(f.Name) && features.AccountName(f.Name, f.Value) == 0 && len(does) < 16 {
+			does = append(does, f.Loc+" "+f.Loose+"="+strings.ToLower(f.Value))
+		}
+	}
+	if does == nil {
+		return 0
+	}
+	slices.Sort(does)
+	return number(does...)
+}
+
+// placesIn finds the addresses in what someone sent. An app may lead them there.
+func placesIn(in *request.Parsed) (out []string) {
+	for _, f := range in.Fields {
+		if len(out) < 8 && len(f.Value) < 2000 && (strings.HasPrefix(f.Value, "/") || strings.Contains(f.Value, "://")) {
+			if u, err := url.Parse(f.Value); err == nil {
+				out = append(out, u.Path)
+			}
+		}
 	}
 	return out
 }
@@ -150,10 +194,14 @@ func (p *Proxy) maySignIn(c *call, r *http.Request, in *request.Parsed) *refusal
 		}
 		if s.Foreign = p.foreign(r); s.Foreign {
 			s.Regular, s.Who, s.Addr, s.Net = false, limits.Elsewhere+c.id.Addr, limits.Elsewhere+c.id.Addr, limits.Elsewhere+c.id.Net
+			s.Open = p.partners.open()
+		} else if decoy.CrossSite(r) { // browsers leave out our cookie then, so there is no telling how many people these are
+			s.People = max(s.People, 10)
 		}
 		why := p.logins.Ask(s.Try, c.now)
 		if why == "" {
 			c.signIns = append(c.signIns, s)
+			c.places = placesIn(in)
 			continue
 		}
 		c.ev.Reasons = append(c.ev.Reasons, why)
@@ -179,7 +227,12 @@ func (p *Proxy) judge1(c *call, s signIn, how limits.Outcome) {
 		if !c.recorded {
 			c.ev.Reasons = append(c.ev.Reasons, limits.Stuffing)
 		}
-		p.tracker.Charge(c.id, clients.Evidence{Kind: limits.Stuffing, Points: 10, Cap: 4}, p.now())
+		ev := clients.Evidence{Kind: limits.Stuffing, Points: 10, Cap: 4}
+		if s.Who != s.Addr { // the others there have nothing to do with it
+			p.tracker.ChargeSelf(c.id, ev, p.now())
+		} else {
+			p.tracker.Charge(c.id, ev, p.now())
+		}
 	}
 }
 
@@ -193,6 +246,10 @@ var (
 // signedIn works out from the app's answer whether a sign-in succeeded. When in
 // doubt it says nothing.
 func (p *Proxy) signedIn(c *call, res *http.Response) {
+	here := res.Request.URL.Path
+	if res.StatusCode == http.StatusUnauthorized && len(here) < 300 {
+		p.asking.add(here)
+	}
 	c.signIns = slices.DeleteFunc(c.signIns, func(s signIn) bool {
 		if !s.basic {
 			return false
@@ -202,6 +259,8 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 		case res.StatusCode == http.StatusUnauthorized:
 			how = limits.Denied
 		case res.StatusCode >= 500 || len(c.signIns) > 1 && res.StatusCode >= 400: // it may be about the other one
+			how = limits.Unknown
+		case !p.asking.has(here): // it may not even look at the password
 			how = limits.Unknown
 		}
 		p.judge1(c, s, how)
@@ -213,6 +272,9 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 	to, err := (&url.URL{Scheme: "http", Host: res.Request.Host, Path: res.Request.URL.Path}).Parse(res.Header.Get("Location"))
 	if err != nil || res.Header.Get("Location") == "" {
 		to = &url.URL{}
+	}
+	if to.Host != "" && to.Path == "" {
+		to.Path = "/"
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	failed, known := p.cfg.LoginFailed(res.StatusCode, to.Path)
@@ -228,16 +290,27 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 	case status >= 300 && to.Path == "":
 		p.judged(c, limits.Unknown)
 	case status >= 300:
-		back := reSignIn.MatchString(path.Base(to.Path)) && !reTicket.MatchString(to.RawQuery)
+		ref, err := url.Parse(res.Request.Header.Get("Referer"))
+		cameFrom := err == nil && ref.Host != "" && bare(ref.Host) == bare(to.Host) && strings.Trim(ref.Path, "/") == strings.Trim(to.Path, "/")
+		denied := limits.Denied
+		if cameFrom || slices.Contains(c.places, to.Path) {
+			denied = limits.SentBack
+		}
+		back, ticket := reSignIn.MatchString(path.Base(to.Path)), reTicket.MatchString(to.RawQuery)
+		away := !p.hosts.same(to.Host, res.Request.Host)
 		switch {
 		case reError.MatchString(to.RawQuery):
-			p.judged(c, limits.Denied)
-		case !p.hosts.same(to.Host, res.Request.Host) && !back: // on to where they came from
+			p.judged(c, denied)
+		case cameFrom && (away || !back) && to.Path != res.Request.URL.Path: // many apps do that when it fails, and some when it works
+			p.judged(c, limits.Unsure)
+		case away && (!back || ticket): // on to where they came from
 			p.judged(c, limits.Worked)
-		case back && !p.hosts.same(to.Host, res.Request.Host):
+		case away:
 			p.judged(c, limits.Unknown)
+		case back && ticket:
+			p.judged(c, limits.Unsure)
 		case back:
-			p.judged(c, limits.Denied)
+			p.judged(c, denied)
 		case to.Path == res.Request.URL.Path: // a form that is on every page, perhaps
 			p.judged(c, limits.SamePage)
 		default:
@@ -262,7 +335,8 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 // opening is something a visitor asks to see.
 type opening struct {
 	who     limits.Visitor
-	page    string // "" if there is only one of it
+	at      string // the page
+	page    string // the same, or "" if there is only one of it
 	limit   string // under which name the policy limits that
 	item    uint64
 	counted bool
@@ -288,7 +362,7 @@ func (p *Proxy) mayOpen(c *call, r *http.Request, in *request.Parsed) *refusal {
 	}
 	at := in.Others[0] // however it is written
 	short := pageOf(at)
-	page, parts := c.pol.Page(short), []string{at.Route}
+	page, parts := c.at, []string{at.Route}
 	for _, v := range at.Vars {
 		parts = append(parts, v.Value)
 	}
@@ -307,23 +381,29 @@ func (p *Proxy) mayOpen(c *call, r *http.Request, in *request.Parsed) *refusal {
 		}
 	}
 	h := r.Header
-	o := &opening{item: number(parts...), limit: page}
+	o := &opening{item: number(parts...), at: page, limit: page}
 	o.asset = slices.Contains(assets, h.Get("Sec-Fetch-Dest")) || strings.HasPrefix(h.Get("Accept"), "image/") || reAsset.MatchString(r.URL.Path)
 	o.who = limits.Visitor{Key: c.id.Addr, Addr: c.id.Addr, Regular: c.ev.Est}
 	if c.id.Kind != "addr" {
 		o.who.Key, o.who.Cookie, o.who.Token = c.id.Key, true, c.id.Kind == "token"
 	}
-	if o.foreign = p.foreign(r) && !decoy.Clicked(r); o.foreign {
+	if o.foreign = p.foreign(r) && !decoy.ByHand(r); o.foreign {
 		o.who.Key, o.who.Addr, o.who.Regular = limits.Elsewhere+o.who.Key, limits.Elsewhere+c.id.Addr, false
 	}
 	c.opening = o
 	if !o.who.Token { // for those the app has to say whether it is real
 		p.items.Came(o.who, c.now)
 	}
+	if many {
+		o.page = page
+	}
+	if p.missesTooMuch(c, r) {
+		c.opening = nil
+		return &refusal{"limit", http.StatusTooManyRequests, c.now.Add(half)}
+	}
 	if !many {
 		return nil
 	}
-	o.page = page
 	l, ok := c.pol.Items[page]
 	if !ok {
 		l, ok = c.pol.Items[policy.Other]
@@ -353,6 +433,33 @@ func (p *Proxy) mayOpen(c *call, r *http.Request, in *request.Parsed) *refusal {
 	return &refusal{"limit", http.StatusTooManyRequests, c.now.Add(n.Wait)}
 }
 
+// missesTooMuch holds back those who have asked for far more that isn't there than
+// anyone normally does, such as someone who tries out coupon codes. They still
+// get what they opened before, all other pages, and different ones of those.
+func (p *Proxy) missesTooMuch(c *call, r *http.Request) bool {
+	o := c.opening
+	l, ok := c.pol.Items[policy.Missing]
+	if !ok || o.asset || o.foreign || (o.page == "" && (c.known || p.there.has(o.at))) {
+		return false
+	}
+	who, on := o.who, policy.Missing
+	who.Alone = l.Own[who.Key] > 0
+	if o.page != "" {
+		on = missingOn(o.page)
+		if !p.items.Look(o.who, o.limit, o.item, c.now).New {
+			return false
+		}
+	}
+	n := p.items.Look(who, on, o.item, c.now)
+	if !n.New || limits.Over(l, who, n) == limits.Fine || !p.tooMany(c, policy.Missing, n, false, r) {
+		return false
+	}
+	c.ev.Items = append(c.ev.Items, tally(who, policy.Missing, n))
+	return true
+}
+
+func missingOn(page string) string { return "\x00missing " + page }
+
 func tally(v limits.Visitor, page string, n limits.Count) events.Items {
 	switch {
 	case v.Alone, v.Cookie && v.Regular:
@@ -372,7 +479,7 @@ func (p *Proxy) tooMany(c *call, name string, n limits.Count, taken bool, r *htt
 	rule := breaker.Items + name
 	if c.ev.Est && !o.foreign {
 		p.breaker.Seen(rule, c.id.Key, c.now)
-		if tally(who, name, n).N > max(l.Max, l.Own[who.Key]) {
+		if tally(who, name, n).N > max(l.Max, limits.Room(l, who)) {
 			p.breaker.Refused(rule, l.Rev, rule, c.id.Key, c.id.Net, c.now)
 		}
 	}
@@ -401,7 +508,7 @@ func (p *Proxy) tooMany(c *call, name string, n limits.Count, taken bool, r *htt
 // room is the limit for a request. Where the app lets every website use it, its
 // own pages may well be on another domain, and there is no telling them apart.
 func (p *Proxy) room(l policy.Items, o *opening) policy.Items {
-	if o.foreign && p.partners.open() {
+	if o.foreign && p.partners.lets(o.at) {
 		l.Max *= limits.Paused
 	}
 	return l
@@ -456,6 +563,8 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 	}
 	if o.page != "" && status/100 == 2 && !isAsset {
 		p.pages.add(o.page)
+	} else if o.page == "" && status < 400 {
+		p.there.add(o.at)
 	}
 	if (o.asset || o.foreign) && !isAsset && status/100 != 3 && p.guessed(c) {
 		// Real pictures still come through, and for the rest nobody can tell
@@ -500,6 +609,9 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 		who.Alone = c.pol.Items[policy.Missing].Own[who.Key] > 0
 		n := p.items.Add(who, policy.Missing, o.item, c.now)
 		c.ev.Items = append(c.ev.Items, tally(who, policy.Missing, n))
+		if o.page != "" && status != 401 { // a program whose token ran out isn't looking for anything
+			p.items.Add(who, missingOn(o.page), o.item, c.now)
+		}
 		if _, ok := c.pol.Items[policy.Missing]; ok {
 			p.tooMany(c, policy.Missing, n, true, res.Request)
 		}
@@ -517,12 +629,13 @@ func asset(contentType string) bool {
 type crawlers struct {
 	sync.Mutex
 	known map[string]crawler
+	busy  map[string]bool // being asked about
 }
 
 type crawler struct {
 	real   bool
 	until  time.Time
-	failed int // times in a row that DNS didn't answer
+	failed int // minutes in a row that DNS didn't answer
 }
 
 // searchEngine reports whether a request comes from a search engine, which
@@ -535,14 +648,29 @@ func (p *Proxy) searchEngine(c *call, userAgent string) bool {
 	k := &p.crawlers
 	k.Lock()
 	x, ok := k.known[c.id.Addr]
+	settled, busy := ok && c.now.Before(x.until), k.busy[c.id.Addr]
+	if !settled && !busy {
+		if k.busy == nil {
+			k.busy = map[string]bool{}
+		}
+		k.busy[c.id.Addr] = true
+	}
 	k.Unlock()
-	if ok && c.now.Before(x.until) {
+	if settled {
 		return x.real
 	}
+	if busy {
+		return x.failed < maxDNSFailures
+	}
 	id, now := c.id, c.now
-	p.lookUp(func() { p.verify(id, domains, now) })
-	return true
+	done := func() { k.Lock(); delete(k.busy, id.Addr); k.Unlock() }
+	if !p.lookUp(func() { defer done(); p.verify(id, domains, now) }) {
+		done()
+	}
+	return x.failed < maxDNSFailures
 }
+
+const maxDNSFailures = 5
 
 // lookUp does something that takes time after the answer, if there is a slot.
 func (p *Proxy) lookUp(do func()) bool {
@@ -571,14 +699,15 @@ func (p *Proxy) verify(id clients.Identity, domains []string, now time.Time) boo
 	if k.known == nil || len(k.known) > 10_000 {
 		k.known = map[string]crawler{}
 	}
-	x := k.known[id.Addr]
+	x, ok := k.known[id.Addr]
 	switch {
 	case sure:
 		x = crawler{real: real, until: now.Add(24 * time.Hour)}
-	case x.failed < 5:
+	case ok && now.Before(x.until): // another request has found out the same
+	case x.failed < maxDNSFailures:
 		x = crawler{real: true, until: now.Add(time.Minute), failed: x.failed + 1}
 	default:
-		x = crawler{until: now.Add(time.Hour), failed: x.failed}
+		x = crawler{until: now.Add(10 * time.Minute), failed: x.failed}
 	}
 	k.known[id.Addr] = x
 	return x.real
@@ -643,54 +772,73 @@ func (h *hosts) same(to, asked string) bool {
 // a shop whose pages and data are on different domains.
 type partners struct {
 	sync.Mutex
-	known map[string]bool // false while it isn't sure
-	any   bool            // the app lets in everyone, so that says nothing
+	known map[string]bool // let in by name
+	free  map[string]bool // pages that let in every website, so that says nothing
+	tried map[string]bool // of which website, on which page
 }
 
 func (s *partners) has(origin string) bool {
-	if origin == "" || origin == "null" {
-		return false
-	}
 	s.Lock()
 	defer s.Unlock()
-	return s.known[origin] && !s.any
+	return s.known[origin]
 }
 
-// open reports whether the app lets in every website.
+// lets reports whether a page lets in every website.
+func (s *partners) lets(page string) bool {
+	s.Lock()
+	defer s.Unlock()
+	return s.free[page]
+}
+
+// open reports whether any page does.
 func (s *partners) open() bool {
 	s.Lock()
 	defer s.Unlock()
-	return s.any
+	return len(s.free) > 0
+}
+
+func (s *partners) letsAll(page string) {
+	s.Lock()
+	defer s.Unlock()
+	if s.free == nil {
+		s.free = map[string]bool{}
+	}
+	if len(s.free) < 1000 {
+		s.free[page] = true
+	}
 }
 
 // welcome notes a website that the app lets in by name. It first makes sure that
-// the app doesn't do so for any website that asks.
-func (p *Proxy) welcome(res *http.Response) {
+// the app doesn't do so for any website that asks. Pictures and fonts are often
+// for everyone, whatever the rest of the app does.
+func (p *Proxy) welcome(c *call, res *http.Response) {
 	origin, s := res.Request.Header.Get("Origin"), &p.partners
-	if res.Header.Get("Access-Control-Allow-Origin") == "*" && decoy.CrossSite(res.Request) {
-		s.Lock()
-		s.any = true
-		s.Unlock()
+	allowed := res.Header.Get("Access-Control-Allow-Origin")
+	if allowed == "" || !decoy.CrossSite(res.Request) || asset(res.Header.Get("Content-Type")) || res.StatusCode >= 400 && res.StatusCode != 401 {
 		return
 	}
-	if origin == "" || origin == "null" || res.Header.Get("Access-Control-Allow-Origin") != origin || !decoy.CrossSite(res.Request) || res.Request.Method != http.MethodGet {
+	if allowed == "*" {
+		s.letsAll(c.at)
 		return
 	}
+	if origin == "" || origin == "null" || allowed != origin || res.Request.Method != http.MethodGet {
+		return
+	}
+	try := origin + " " + c.at
 	s.Lock()
-	_, seen := s.known[origin]
-	if s.known == nil {
-		s.known = map[string]bool{}
-	}
-	stop := seen || s.any || len(s.known) >= 100
+	stop := s.known[origin] || s.free[c.at] || s.tried[try] || len(s.tried) >= 200 || len(s.known) >= 100
 	if !stop {
-		s.known[origin] = false
+		if s.tried == nil {
+			s.tried, s.known = map[string]bool{}, map[string]bool{}
+		}
+		s.tried[try] = true
 	}
 	s.Unlock()
 	if stop {
 		return
 	}
-	at, host := *res.Request.URL, res.Request.Host
-	forget := func() { s.Lock(); delete(s.known, origin); s.Unlock() }
+	at, host, page := *res.Request.URL, res.Request.Host, c.at
+	forget := func() { s.Lock(); delete(s.tried, try); s.Unlock() }
 	if !p.lookUp(func() {
 		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
@@ -698,14 +846,16 @@ func (p *Proxy) welcome(res *http.Response) {
 		// can't be sure of anything.
 		this, err := p.decoys.Welcomes(ctx, host, at, origin)
 		any, err2 := p.decoys.Welcomes(ctx, host, at, decoy.NoSuchWebsite())
-		if err != nil || err2 != nil || (!this && !any) {
+		switch {
+		case err != nil || err2 != nil || (!this && !any):
 			forget()
-			return
+		case any:
+			s.letsAll(page)
+		default:
+			s.Lock()
+			s.known[origin] = true
+			s.Unlock()
 		}
-		s.Lock()
-		defer s.Unlock()
-		s.any = s.any || any
-		s.known[origin] = true
 	}) {
 		forget()
 	}

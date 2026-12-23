@@ -287,13 +287,17 @@ func (t *Tracker) Charge(id Identity, ev Evidence, now time.Time) {
 }
 
 // ChargeSelf records evidence against a client alone, and not against others at
-// the same address.
+// the same address. If there is no room to remember the client, the address is
+// watched, and no more than that.
 func (t *Tracker) ChargeSelf(id Identity, ev Evidence, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if s := t.identity(id, now); s != nil {
 		s.charge(ev, now)
+		return
 	}
+	ev.Cap = 1
+	t.get(id.Addr, now).charge(ev, now)
 }
 
 // ChargeAddr records evidence against an address, whoever is using it now.

@@ -64,6 +64,8 @@ type Proxy struct {
 	hosts    hosts
 	partners partners
 	pages    pages
+	there    pages // that the app has
+	asking   pages // addresses that want Basic authentication
 	given    given
 	policy   *policy.Store
 	decoys   *decoy.Set
@@ -244,6 +246,9 @@ type call struct {
 	trusted  bool         // from a trusted source
 	opening  *opening     // what the visitor asks to see
 	signIns  []signIn     // attempts to sign in that the app has yet to judge
+	places   []string     // addresses in what they sent
+	at       string       // the page they ask for, however it is written
+	known    bool         // the policy has rules for that page
 	watched  bool         // would have been refused, and only passes because we are watching
 	values   []policy.Value
 	others   []policy.Place
@@ -362,6 +367,7 @@ func (p *Proxy) examine(c *call, r *http.Request) *refusal {
 	if c.reserved > 0 {
 		r.Body = &releasingBody{ReadCloser: r.Body, left: int64(len(in.Prefix)), done: func() { p.release(c) }}
 	}
+	c.at = c.pol.Page(pageOf(in.Others[0]))
 	c.ev.Fields = p.describe(in.Fields)
 	c.values = values(in.Fields, c.ev.Fields)
 	for _, o := range in.Others {
@@ -632,7 +638,7 @@ func (p *Proxy) respond(res *http.Response) error {
 		p.hosts.add(res.Request.Host)
 	}
 	p.signedIn(c, res)
-	p.welcome(res)
+	p.welcome(c, res)
 	if p.opened(c, res) {
 		if c.ev.Watched = p.cfg.Watching(); !c.ev.Watched {
 			p.holdUp(c, res)

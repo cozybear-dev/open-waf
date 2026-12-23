@@ -319,6 +319,14 @@ func Clicked(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html") && r.Header.Get("Accept-Language") != ""
 }
 
+// ByHand reports whether someone followed a link from another website, going by
+// what browsers say. That website could also open addresses in a hidden frame, or
+// move on by itself, but it can't make its visitors click.
+func ByHand(r *http.Request) bool {
+	h := r.Header
+	return h.Get("Sec-Fetch-Mode") == "navigate" && h.Get("Sec-Fetch-Dest") == "document" && h.Get("Sec-Fetch-User") == "?1"
+}
+
 // deliberate is false for requests another website can make a visitor's
 // browser send, so nobody can get someone else blocked. Browsers say so in
 // Sec-Fetch headers, but only to HTTPS sites; elsewhere we go by what an image

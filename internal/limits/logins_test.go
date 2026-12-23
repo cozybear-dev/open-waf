@@ -936,3 +936,70 @@ func TestSigningInForgivesUploads(t *testing.T) {
 		b.Done(x, Worked, b.now)
 	}
 }
+
+// A hundred pupils sign in at the same moment, before anyone gets an answer.
+func TestWholeSchoolAtOnce(t *testing.T) {
+	b := newBench()
+	for n := range 100 {
+		try := Try{Who: "school", Addr: "school", Net: "n_school", People: 100, Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}
+		if why := b.Ask(try, b.now); why != "" {
+			t.Fatalf("pupil %d: %s", n, why)
+		}
+	}
+}
+
+// Typing mistakes of long ago must not take the place of those that show an outage.
+func TestOldMistakesMakeRoom(t *testing.T) {
+	b := newBench()
+	for n := range 150 {
+		b.signIn(fmt.Sprint("home", n), fmt.Sprint("regular", n), false, true)
+	}
+	b.wait(time.Hour)
+	for n := range 5 {
+		b.signIn(fmt.Sprint("office", n), fmt.Sprint("ann", n), false, true)
+	}
+	if !b.pages["POST /login"].broken(b.now.Unix(), b.now) {
+		t.Error("an outage goes unnoticed")
+	}
+}
+
+// Someone who gets in with ever more accounts can't fill the memory.
+func TestSuccessesAreBounded(t *testing.T) {
+	b := newBench()
+	for n := range 3000 {
+		b.signIn(fmt.Sprint("a", n%5), fmt.Sprint("account", n), true, false)
+	}
+	total := 0
+	for who, v := range b.visitors {
+		if len(v.wins) > maxWins || len(v.tries) > maxTries {
+			t.Errorf("%s: %d and %d", who, len(v.wins), len(v.tries))
+		}
+		total += len(v.wins) + len(v.tries)
+	}
+	if off := total - b.kept; off < -5 || off > 5 {
+		t.Errorf("%d kept, %d counted", total, b.kept)
+	}
+	b.kept = maxKept + 1000
+	before := len(b.visitors)
+	b.signIn("z", "z", true, false)
+	if b.kept > maxKept || len(b.visitors) >= before {
+		t.Errorf("%d kept, %d visitors", b.kept, len(b.visitors))
+	}
+}
+
+// A password that worked may be tried again without waiting, but not when it
+// turns out wrong time and again.
+func TestSuccessThatWasNone(t *testing.T) {
+	b := newBench()
+	through := 0
+	for n := range 60 {
+		b.signIn("a", "boss", true, false, fmt.Sprint(n))
+		if why, _ := b.signIn("a", "boss", false, false, fmt.Sprint(n)); why == "" {
+			through++
+		}
+		b.wait(5 * time.Second)
+	}
+	if through > 20 {
+		t.Errorf("%d of 60 guesses", through)
+	}
+}

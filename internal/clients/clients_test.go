@@ -369,3 +369,29 @@ func TestConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// What one person at an address does isn't held against the others there, also
+// when so many have come by that there is no room to remember this one.
+func TestChargeForOneself(t *testing.T) {
+	x, now := ids(), time.Date(2026, 5, 4, 9, 0, 0, 0, time.UTC)
+	tr := NewTracker(1000)
+	from := func(n int) Identity {
+		return x.Identify(req("203.0.113.9", "Cookie", CookieName+"="+x.Issue(now.Add(time.Duration(n)*time.Second), false)), now.Add(time.Hour))
+	}
+	bad := Evidence{Kind: "x", Points: 30, Cap: 4}
+	for range 5 {
+		tr.ChargeSelf(from(0), bad, now)
+	}
+	if one, other := tr.Decide(from(0), now).Stage, tr.Decide(from(1), now).Stage; one != 4 || other != 0 {
+		t.Errorf("stages %d and %d", one, other)
+	}
+	for n := range newPerHour {
+		tr.Success(from(n), now)
+	}
+	for range 5 {
+		tr.ChargeSelf(from(500), bad, now)
+	}
+	if s := tr.Decide(from(1), now).Stage; s != 1 {
+		t.Errorf("stage %d", s)
+	}
+}
