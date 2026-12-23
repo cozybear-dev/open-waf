@@ -1,6 +1,6 @@
 # Test results
 
-Written by `scripts/lab report` with version 98d5857 for the real apps and the attack tools, and b462cac for the rest. [lab/README.md](../lab/README.md) says how it is measured, how to repeat it, and what it doesn't show.
+Written by `scripts/lab report` with version 6838543 for the recorded websites, the single texts and Juice Shop, 98d5857 for the other apps and the attack tools, and b462cac for our own shop. [lab/README.md](../lab/README.md) says how it is measured, how to repeat it, and what it doesn't show.
 
 ## Recorded traffic of 100 real websites
 
@@ -30,7 +30,7 @@ Nine days of learning and three of measuring, with regulars and newcomers who re
 |---|---|---|---|---|
 | DVWA | 33,867 | 0 of 25,689 | 0 of 8,178 | 0 of 200 |
 | Gitea | 46,607 | 0 of 35,813 | 0 of 10,794 | 0 of 200 |
-| Juice Shop | 62,851 | 2 of 47,777 (0.0042%) | 0 of 15,074 | 0 of 200 |
+| Juice Shop | 62,851 | 0 of 47,777 | 0 of 15,074 | 0 of 200 |
 | MediaWiki | 26,223 | 0 of 19,922 | 2 of 6,301 (0.032%) | 2 of 200 |
 | WordPress | 28,423 | 0 of 22,792 | 0 of 5,631 | 0 of 200 |
 
