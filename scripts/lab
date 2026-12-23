@@ -6,18 +6,22 @@ base="${XDG_CACHE_HOME:-$HOME/.cache}"
 cache="$base/openwaf-lab" gocache="$base/openwaf-go"
 golang="golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0"
 cpus="${OPENWAF_LAB_CPUS:-3}" memory="${OPENWAF_LAB_MEMORY:-2g}"
+cores="$(nproc)"; (( ${cpus%.*} <= cores )) || cpus="$cores" # Docker refuses more than there are
+export OPENWAF_LAB_APP_CPUS="$(( cores < 4 ? cores : 4 ))"
 results="${OPENWAF_LAB_RESULTS:-latest}" # the folder for what the tools find
 mkdir -p "$cache/traffic" "$cache/data" "$gocache/mod" "$gocache/build"
 
 # Runs Go, without a way to the outside.
 golang() {
   docker run --rm --network "${network:-none}" --cpus "$cpus" --cpu-shares 128 --memory "$memory" --memory-swap "$memory" -u "$(id -u):$(id -g)" \
-    -e HOME=/tmp -e GOMEMLIMIT=1200MiB -e GOMAXPROCS="$cpus" -e GOMODCACHE=/go-cache/mod -e GOCACHE=/go-cache/build -e GOFLAGS=-tags=no_fs_access -e GOPROXY=off -e OPENWAF_SEEDS \
+    -e HOME=/tmp -e GOMEMLIMIT=1200MiB -e GOMAXPROCS="$cpus" -e GOMODCACHE=/go-cache/mod -e GOCACHE=/go-cache/build -e GOFLAGS=-tags=no_fs_access -e GOPROXY="${proxy:-off}" -e OPENWAF_SEEDS \
     -v "$gocache:/go-cache" -v "$cache:/lab" -v "$root:/src" -w /src "$golang" go "$@"
 }
 lab() { golang run ./tools/lab "$@"; }
 
 fetch() {
+  local ready="$gocache/mod/openwaf-$(sha256sum "$root/go.sum" | cut -c1-16)" # the libraries, since the rest runs offline
+  [[ -e "$ready" ]] || { network=bridge proxy=https://proxy.golang.org golang mod download && touch "$ready"; }
   while read -r sum name; do
     file="$cache/traffic/$name"
     if ! echo "$sum  $file" | sha256sum -c --status 2>/dev/null; then
@@ -70,7 +74,7 @@ attack() {
     # The tools' addresses are trusted, so that sqlmap can pose as many visitors.
     printf 'upstream: "http://%s:%s"\nlisten: ":%s"\ndata_dir: /data\ntrusted_proxies: ["172.16.0.0/12", "192.168.0.0/16"]\n' "$app" "$port" "$port" > "$data/openwaf.yaml"
     docker rm -f "$name" >/dev/null 2>&1 || true
-    docker run -d --name "$name" --network openwaf-lab_lab --cpus 2 --cpu-shares 128 --memory 512m --read-only --cap-drop ALL -u "$(id -u):$(id -g)" -v "$data:/data" openwaf-lab-waf proxy -c /data/openwaf.yaml >/dev/null
+    docker run -d --name "$name" --network openwaf-lab_lab --cpus "$(( cores < 2 ? cores : 2 ))" --cpu-shares 128 --memory 512m --read-only --cap-drop ALL -u "$(id -u):$(id -g)" -v "$data:/data" openwaf-lab-waf proxy -c /data/openwaf.yaml >/dev/null
     wafs+=("$name")
     hosts+=(--add-host "$host:$(address "$name")")
   done <<'APPS'
@@ -83,7 +87,7 @@ APPS
   sleep 5 # for openwaf to see which bait the app doesn't have
   [[ -n "$target" ]] || rm -f "$out/$tool-$via.json" "$out/$tool-$via.log"
   local failed=0
-  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 3 --cpu-shares 128 --memory 2500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json" "$target" || failed=1
+  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus "$cpus" --cpu-shares 128 --memory 2500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json" "$target" || failed=1
   if (( ${#wafs[@]} )); then docker rm -f "${wafs[@]}" >/dev/null; fi
   return $failed
 }

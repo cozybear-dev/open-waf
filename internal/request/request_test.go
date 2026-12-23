@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -247,6 +248,138 @@ func TestCompressedBodies(t *testing.T) {
 		}
 		if b, _ := io.ReadAll(r.Body); !bytes.Equal(b, c.body) {
 			t.Errorf("%s: the app gets something else", name)
+		}
+	}
+}
+
+// An app that ignores Content-Encoding reads what was sent, and not what that
+// unpacks to.
+func TestTextNextToACompressedBody(t *testing.T) {
+	zip := func(s, name string) []byte {
+		var b bytes.Buffer
+		z := gzip.NewWriter(&b)
+		z.Name = name
+		io.WriteString(z, s)
+		z.Close()
+		return b.Bytes()
+	}
+	stored := func(s string) []byte {
+		var b bytes.Buffer
+		z, _ := gzip.NewWriterLevel(&b, gzip.NoCompression)
+		io.WriteString(z, s)
+		z.Close()
+		return b.Bytes()
+	}
+	const attack = "&id=1 UNION SELECT password FROM users"
+	part := func(name, value string) string {
+		return "--x\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n"
+	}
+	const form, multi = "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"
+	for name, c := range map[string]struct {
+		body     []byte
+		enc, ct  string
+		attacked bool
+	}{
+		"after nothing":         {append(zip("", ""), attack...), "gzip", form, true},
+		"after a form":          {append(zip("id=1", ""), attack...), "gzip", form, true},
+		"in the name":           {zip("id=1", attack+"&x"), "gzip", form, true},
+		"at the end of it":      {zip("id=1", attack+" -- "), "gzip", form, true},
+		"after raw deflate":     {[]byte("\x03\x00" + attack), "deflate", form, true},
+		"after a part":          {append(zip(part("id", "1")+"--x--\r\n", ""), "\r\n"+part("id", attack[4:])+"--x--\r\n"...), "gzip", multi, true},
+		"without a type":        {append(zip("id=1", ""), attack...), "gzip", "", true},
+		"an ordinary form":      {zip("id=1&name=ann&note=a longer text with words in it, again and again", ""), "gzip", form, false},
+		"an ordinary upload":    {zip(part("id", "1")+"--x--\r\n", ""), "gzip", multi, false},
+		"stored without change": {stored("a=1&id=1&note=a+short+one&b=2"), "gzip", form, false},
+	} {
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(c.body))
+		r.Header.Set("Content-Encoding", c.enc)
+		r.Header.Del("Content-Type")
+		if c.ct != "" {
+			r.Header.Set("Content-Type", c.ct)
+		}
+		p := Parse(r, 4000)
+		seen := slices.ContainsFunc(find(p, "form", "id"), func(v string) bool { return strings.Contains(v, "UNION") })
+		if flagged := slices.Contains(p.Ambiguities, "encoded_body"); seen != c.attacked || flagged != c.attacked {
+			t.Errorf("%s: seen %t, flagged %t: %+v", name, seen, flagged, p.Fields)
+		}
+	}
+	// Compressed data has an & and a = in it now and then.
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for range 300 {
+		text := make([]byte, 3000)
+		for i := range text {
+			text[i] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"[rnd.IntN(64)]
+		}
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(zip("token="+string(text), "")))
+		r.Header.Set("Content-Type", form)
+		r.Header.Set("Content-Encoding", "gzip")
+		if p := Parse(r, 1<<20); len(p.Ambiguities) > 0 || len(p.Fields) != 1 {
+			t.Fatalf("%v, %d fields", p.Ambiguities, len(p.Fields))
+		}
+	}
+}
+
+// What the attack rules get for a body that has no fields.
+func TestCompressedDocument(t *testing.T) {
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	io.WriteString(z, "<a>text</a>")
+	z.Close()
+	r := httptest.NewRequest("POST", "/", bytes.NewReader(b.Bytes()))
+	r.Header.Set("Content-Type", "text/xml")
+	r.Header.Set("Content-Encoding", "gzip")
+	if p := Parse(r, limit); string(p.Body) != "<a>text</a>" || len(p.Prefix) != b.Len() {
+		t.Errorf("%q", p.Body)
+	}
+}
+
+// PHP and others find a name where Go doesn't.
+func TestOddMultipartHeaders(t *testing.T) {
+	const attack = "1 UNION SELECT 1"
+	body := func(disp string) string {
+		return "--x\r\nContent-Disposition: " + disp + "\r\n\r\n" + attack + "\r\n--x--\r\n"
+	}
+	for _, disp := range []string{
+		`form-data; name="id"; a b`, `form-data; name="id"; ;`, `form-data; name="x"; name="id"`, `form-data; name='id'`, `form-data; x="1`, `form-data`, ``,
+		`form-data; name="id"; filename*=UTF-8''1`,
+	} {
+		p := Parse(post("multipart/form-data; boundary=x", body(disp)), limit)
+		values := []string{}
+		for _, f := range p.Fields {
+			if f.Loc == "form" {
+				values = append(values, f.Value)
+			}
+		}
+		if !slices.Contains(values, attack) || !slices.Contains(p.Ambiguities, "bad_multipart") && !strings.Contains(disp, "filename*") {
+			t.Errorf("%s: %q %v", disp, values, p.Ambiguities)
+		}
+	}
+	for _, disp := range []string{`form-data; name="id"`, `form-data; name=id`, `form-data; name="it's"`, `form-data; name="a"; filename="x.txt"`, `form-data; name="a"; filename="x.txt"; filename*=UTF-8''x.txt`} {
+		if p := Parse(post("multipart/form-data; boundary=x", body(disp)), limit); len(p.Ambiguities) > 0 {
+			t.Errorf("%s: %v", disp, p.Ambiguities)
+		}
+	}
+	for ct, odd := range map[string]bool{
+		"multipart/form-data; boundary=x; boundary=y": true, "multipart/form-data; boundary=x; Boundary*=y": true, "multipart/form-data; charset=utf-8; boundary=x": false,
+		"multipart/form-data; boundary=x; ": false,
+	} {
+		if p := Parse(post(ct, body(`form-data; name="id"`)), limit); slices.Contains(p.Ambiguities, "bad_multipart") != odd {
+			t.Errorf("%s: %v", ct, p.Ambiguities)
+		}
+	}
+}
+
+// In some character sets an attack looks like nothing we know.
+func TestCharacterSets(t *testing.T) {
+	for ct, odd := range map[string]bool{
+		"application/x-www-form-urlencoded; charset=ibm037": true, "application/x-www-form-urlencoded; Charset = \"UTF-7\"": true,
+		"application/json; charset=utf-16": true, "application/x-www-form-urlencoded;charset='utf-32le'": true, "multipart/form-data; boundary=x; charset=cp500": true,
+		"application/x-www-form-urlencoded": false, "application/x-www-form-urlencoded; charset=UTF-8": false, "application/x-www-form-urlencoded; charset=\"utf-8\"": false,
+		"application/x-www-form-urlencoded; charset=iso-8859-15": false, "application/x-www-form-urlencoded; charset=windows-1252": false,
+		"application/x-www-form-urlencoded; charset=Shift_JIS": false, "application/x-www-form-urlencoded; charset=GBK": false, "application/x-www-form-urlencoded; charset=": false,
+	} {
+		if p := Parse(post(ct, `a=1`), limit); slices.Contains(p.Ambiguities, "encoded_body") != odd {
+			t.Errorf("%s: %v", ct, p.Ambiguities)
 		}
 	}
 }

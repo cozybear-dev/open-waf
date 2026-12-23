@@ -205,15 +205,17 @@ func TestLongValuesAreCheap(t *testing.T) {
 	}
 }
 
-// One in two hundred random codes has -- in it, and some start with a digit.
+// One in two hundred random codes has -- in it, and some start with a digit. They
+// count as everyday writing: not a reason to refuse them where text or codes go,
+// but they are no numbers, and the attack rules have to look at them.
 func TestRandomCodes(t *testing.T) {
-	for v, risky := range map[string]bool{
-		"7--_-Q5_k-qgPuAXAAlz": false, "3--fZk29bQxL0aWm-uT": false, "Ab3--9dE_fG--h1J": false, "OfKStgcjmKehh6--AAn6": false,
-		"1--": true, "1--x": true, "1--admin": true, "10--and-1-is-1-or": true, "7--DROPTABLEUSERSNOW": true,
-		"7--_-Q5 k-qgPuAXAAlz": true, "7--_-Q5'k-qgPuAXAAlz": true, "7--Q5kqgPuA": true,
+	for v, sign := range map[string]Classes{
+		"7--_-Q5_k-qgPuAXAAlz": Everyday, "3--fZk29bQxL0aWm-uT": Everyday, "Ab3--9dE_fG--h1J": Everyday, "OfKStgcjmKehh6--AAn6": Everyday, "7--Aaaaaaaaaaaaa1": Everyday,
+		"1--": Sequence, "1--x": Sequence, "1--admin": Sequence, "10--and-1-is-1-or": Sequence, "7--DROPTABLEUSERSNOW": Sequence,
+		"7--_-Q5 k-qgPuAXAAlz": Sequence, "7--_-Q5'k-qgPuAXAAlz": Sequence | Apostrophe, "7--Q5kqgPuA": Sequence,
 	} {
-		if _, c, r := Classify(v); r != risky {
-			t.Errorf("%s: risky %t, signs %b", v, r, c)
+		if _, c, risky := Classify(v); c&Risky != sign || !risky {
+			t.Errorf("%s: risky %t, signs %b", v, risky, c&Risky)
 		}
 	}
 	rng := rand.New(rand.NewPCG(1, 2))
@@ -224,7 +226,7 @@ func TestRandomCodes(t *testing.T) {
 		for i := range b {
 			b[i] = digits[rng.IntN(len(digits))]
 		}
-		if _, _, risky := Classify(string(b)); risky {
+		if _, c, _ := Classify(string(b)); c&Risky&^Everyday != 0 {
 			bad++
 		}
 	}

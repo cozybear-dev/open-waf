@@ -139,10 +139,10 @@ func (b *Backstop) Check(r *http.Request, in *request.Parsed, addr string, skip 
 		for _, n := range in.OddNames {
 			add("name", "name", n)
 		}
-		if broken := slices.Contains(in.Ambiguities, "bad_json"); (!split || broken) && len(in.Prefix) > 0 && textual(in.Prefix) {
-			body := string(in.Prefix)
+		if broken := slices.Contains(in.Ambiguities, "bad_json"); (!split || broken) && len(in.Body) > 0 && textual(in.Body) {
+			body := string(in.Body)
 			if strings.Contains(r.Header.Get("Content-Type"), "xml") {
-				body = xmlText(in.Prefix)
+				body = xmlText(in.Body)
 			}
 			add("body", "body", body)
 		}

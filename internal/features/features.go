@@ -255,7 +255,8 @@ func everyday(s string, i int) bool {
 }
 
 // randomCode reports whether a value with these characters is as long and mixed
-// as only chance makes it. What such a code has in it means nothing.
+// as only chance makes it. What such a code has in it most likely means nothing,
+// but SQL ignores all that comes after --, so an attacker can make it look so.
 func randomCode(s string, c Classes) bool {
 	const mixed = Lower | Upper | Digit
 	return c&mixed == mixed && reLongCode.MatchString(s)
@@ -521,8 +522,8 @@ func classify(s string) (c Classes) {
 	switch {
 	case strings.Contains(s, "../") || strings.Contains(s, "/*"):
 		c |= Sequence
-	case !strings.Contains(s, "--") || randomCode(s, c):
-	case brief && (dashed(s) || reCode.MatchString(s)):
+	case !strings.Contains(s, "--"):
+	case randomCode(s, c), brief && (dashed(s) || reCode.MatchString(s)):
 		c |= Everyday
 	default:
 		c |= Sequence

@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -558,7 +559,7 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	c, _ := pr.In.Context().Value(callKey{}).(*call)
 	if c != nil && p.mayPlant(c, pr.In) {
 		// Something can only be added to what we can read.
-		if strings.Contains(pr.In.Header.Get("Accept-Encoding"), "gzip") {
+		if takesGzip(pr.In.Header) {
 			pr.Out.Header.Set("Accept-Encoding", "gzip")
 		} else {
 			pr.Out.Header.Del("Accept-Encoding")
@@ -600,6 +601,15 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 			}
 		}
 	}
+}
+
+var reGzip = regexp.MustCompile(`(?i)(?:^|,)\s*(?:x-)?gzip\s*(?:;\s*q\s*=\s*([0-9.]+)\s*)?(?:,|$)`)
+
+// takesGzip reports whether a client can read a compressed page. With q=0 it says
+// that it can't.
+func takesGzip(h http.Header) bool {
+	m := reGzip.FindStringSubmatch(strings.Join(h.Values("Accept-Encoding"), ","))
+	return m != nil && (m[1] == "" || strings.Trim(m[1], "0.") != "")
 }
 
 func (p *Proxy) respond(res *http.Response) error {

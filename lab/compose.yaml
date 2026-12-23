@@ -8,7 +8,7 @@ x-limits: &limits
   networks: [lab]
   restart: "no"
   mem_limit: 768m
-  cpus: 4
+  cpus: ${OPENWAF_LAB_APP_CPUS:-4}
   cpu_shares: 128
 
 services:

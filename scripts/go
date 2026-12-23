@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Runs Go in Docker, keeping downloads and builds cached between runs.
 # Uses a local Go instead when OPENWAF_LOCAL_GO=1. It takes at most 3 GB of memory
-# and 4 processor cores, and other containers go first; OPENWAF_GO_MEMORY and
+# and 4 processor cores (or all there are), and other containers go first; OPENWAF_GO_MEMORY and
 # OPENWAF_GO_CPUS change that.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ "${OPENWAF_LOCAL_GO:-}" == 1 ]]; then cd "$root"; export GOFLAGS="${GOFLAGS:--tags=no_fs_access}"; exec go "$@"; fi
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/openwaf-go"
 mkdir -p "$cache/mod" "$cache/build"
-memory="${OPENWAF_GO_MEMORY:-3g}" cpus="${OPENWAF_GO_CPUS:-4}"
+memory="${OPENWAF_GO_MEMORY:-3g}" cpus="${OPENWAF_GO_CPUS:-4}" cores="$(nproc)"
+(( ${cpus%.*} <= cores )) || cpus="$cores" # Docker refuses more than there are
 exec docker run --rm --memory "$memory" --memory-swap "$memory" --cpus "$cpus" --cpu-shares 256 -e GOMAXPROCS="${cpus%.*}" -e GOMEMLIMIT=700MiB -u "$(id -u):$(id -g)" -e HOME=/tmp -e OPENWAF_LOAD -e OPENWAF_SAMPLE -e OPENWAF_SEEDS \
   -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build -e GOFLAGS="${GOFLAGS:--tags=no_fs_access}" \
   -v "$cache:/cache" -v "$root:/src" -w /src golang:1.26-bookworm go "$@"

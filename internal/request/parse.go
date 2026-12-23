@@ -43,7 +43,8 @@ type Parsed struct {
 	Route       string
 	Fields      []Field
 	Ambiguities []string // things an app and a WAF could read differently
-	Prefix      []byte   // the inspected start of the body
+	Prefix      []byte   // the inspected start of the body, as it was sent
+	Body        []byte   // the same, unpacked if it was compressed
 	OddNames    []string // field names whose text the shape hides
 	Err         error    // why the body couldn't be read, if it couldn't
 	Others      []Place  // what else the address may mean to the app
@@ -182,11 +183,20 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 		p.flag("oversize")
 		buf = buf[:limit]
 	}
-	p.Prefix = buf
+	p.Prefix, p.Body = buf, buf
 	if len(buf) == 0 {
 		return
 	}
+	if isMulti && len(reBoundaries.FindAllString(r.Header.Get("Content-Type"), 2)) > 1 {
+		p.flag("bad_multipart")
+	}
+	if m := reCharset.FindStringSubmatch(r.Header.Get("Content-Type")); m != nil && !reLikeASCII.MatchString(m[1]) {
+		p.flag("encoded_body") // an attack may look like nothing we know
+	}
 	if enc := strings.ToLower(strings.Join(r.Header.Values("Content-Encoding"), ",")); enc != "" && enc != "identity" {
+		if isForm || isMulti || ct == "" {
+			defer p.asSent(buf, boundary)
+		}
 		plain, whole := unpack(enc, buf, limit)
 		switch {
 		case plain == nil: // read it as it is, as an app does that ignores the header
@@ -200,6 +210,7 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 			}
 			buf, cut = plain, cut || !whole
 		}
+		p.Body = buf
 	}
 	switch {
 	case isJSON:
@@ -227,6 +238,45 @@ func (p *Parsed) body(r *http.Request, limit int64) {
 			p.flag("unparsed_body")
 		}
 	}
+}
+
+// asSent looks for a form in a compressed body that hasn't been unpacked, which is
+// what an app reads that ignores the Content-Encoding header. Someone may have
+// put one there. In compressed data hardly anything looks like it.
+func (p *Parsed) asSent(b []byte, boundary string) {
+	raw := &Parsed{}
+	if boundary == "" {
+		var text []string
+		for kv := range strings.SplitSeq(string(b), "&") {
+			k, v, _ := strings.Cut(kv, "=")
+			n := readable(v)
+			if whole := n == len(v); k != "" && readable(k) == len(k) && (whole && n >= 5 || n >= 10) {
+				text = append(text, k+"="+v[:n]) // compressed data may follow, which a comment sign hides from SQL
+			}
+		}
+		raw.pairs(strings.Join(text, "&"), "form", "bad_form")
+	} else if i := bytes.Index(b, []byte("--"+boundary)); i >= 0 {
+		raw.multipart(b[i:], boundary, true)
+	}
+	for _, f := range raw.Fields {
+		if slices.Contains(p.Fields, f) {
+			continue
+		}
+		p.flag("encoded_body")
+		if !p.add(f) {
+			return
+		}
+	}
+}
+
+// readable is how much of the start of a text could have been typed.
+func readable(s string) int {
+	for i, r := range s {
+		if _, n := utf8.DecodeRuneInString(s[i:]); (r == utf8.RuneError && n == 1) || (r < ' ' && r != '\t' && r != '\r' && r != '\n') {
+			return i
+		}
+	}
+	return len(s)
 }
 
 // unpack reads a compressed body as many apps do without being asked. It stops
@@ -269,7 +319,33 @@ func unpack(enc string, b []byte, limit int64) (out []byte, whole bool) {
 	return out, err == nil
 }
 
-var reBoundary = regexp.MustCompile(`(?i)boundary="?([^";,\s]{1,200})`)
+var (
+	reBoundary   = regexp.MustCompile(`(?i)boundary="?([^";,\s]{1,200})`)
+	reBoundaries = regexp.MustCompile(`(?i)[;,\s]boundary[*0-9]*\s*=`)
+	reCharset    = regexp.MustCompile(`(?i)[;,\s]charset\s*=\s*["']?([^"';,\s]+)`)
+	// Character sets in which the signs that attacks need are the same bytes.
+	reLikeASCII = regexp.MustCompile(`(?i)^(utf-?8|(us-?)?ascii|(iso[-_]?8859|latin|windows|cp|koi8|euc|gb)[-_]?(\d{1,2}|125\d|874|932|936|949|950|31j|r|u|jp|kr|cn|tw|k|2312|18030)|shift[-_]?jis|sjis|big5(-hkscs)?)$`)
+	reNames     = regexp.MustCompile(`(?i)(?:^|[;,\s])(name|filename)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]*))`)
+)
+
+// disposition reads the name and the file name in the header of a part, as
+// loosely as the loosest app does. clear is false if apps could differ in that.
+func disposition(h http.Header) (name, file string, isFile, clear bool) {
+	lines := h.Values("Content-Disposition")
+	line := strings.Join(lines, "; ")
+	if _, all, err := mime.ParseMediaType(line); err == nil && len(lines) == 1 && all["name"] != "" && all["name"][0] != '\'' {
+		file, isFile = all["filename"]
+		return all["name"], file, isFile, true
+	}
+	for _, m := range reNames.FindAllStringSubmatch(line, 8) {
+		if v := m[2] + m[3] + m[4]; strings.EqualFold(m[1], "name") {
+			name = v
+		} else {
+			file, isFile = v, true
+		}
+	}
+	return name, file, isFile, false
+}
 
 // bodyType reads a Content-Type header as generously as most apps do. Rejecting
 // an odd one here would only hide the body from the checks.
@@ -440,21 +516,29 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 			bad()
 			return
 		}
-		key := part.FormName()
+		key, file, isFile, clear := disposition(http.Header(part.Header))
+		if !clear {
+			p.flag("bad_multipart")
+		}
 		if seen[key] && !strings.HasSuffix(key, "[]") {
 			p.flag("dup_param")
 		}
 		seen[key] = true
-		_, disp, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
-		if raw, isFile := disp["filename"]; isFile {
+		if isFile {
+			// Not every app knows filename*, and one that doesn't sees a field.
+			var start []byte
+			if sure := slices.ContainsFunc(reNames.FindAllStringSubmatch(part.Header.Get("Content-Disposition"), 8), func(m []string) bool { return strings.EqualFold(m[1], "filename") }); !clear || !sure {
+				start, _ = io.ReadAll(io.LimitReader(part, maxPartBytes))
+			}
 			n, err := io.Copy(io.Discard, part)
 			ct, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
-			if !p.add(Field{Loc: "file", Name: p.named(key), Value: ct, Size: n}) ||
-				!p.add(Field{Loc: "filename", Name: p.named(key), Value: raw, Loose: Loosen(key)}) {
+			if !p.add(Field{Loc: "file", Name: p.named(key), Value: ct, Size: int64(len(start)) + n}) ||
+				!p.add(Field{Loc: "filename", Name: p.named(key), Value: file, Loose: Loosen(key)}) ||
+				len(start) > 0 && !p.add(Field{Loc: "form", Name: p.named(key), Value: string(start), Loose: Loosen(key)}) {
 				return
 			}
-			p.checkText(raw)
-			if path.Base(raw) != raw {
+			p.checkText(file)
+			if path.Base(file) != file {
 				p.flag("path_in_filename")
 			}
 			if err != nil {
