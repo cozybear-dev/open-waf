@@ -375,8 +375,12 @@ func TestConcurrentUse(t *testing.T) {
 func TestChargeForOneself(t *testing.T) {
 	x, now := ids(), time.Date(2026, 5, 4, 9, 0, 0, 0, time.UTC)
 	tr := NewTracker(1000)
+	known := map[int]Identity{}
 	from := func(n int) Identity {
-		return x.Identify(req("203.0.113.9", "Cookie", CookieName+"="+x.Issue(now.Add(time.Duration(n)*time.Second), false)), now.Add(time.Hour))
+		if _, ok := known[n]; !ok {
+			known[n] = x.Identify(req("203.0.113.9", "Cookie", CookieName+"="+x.Issue(now, false)), now)
+		}
+		return known[n]
 	}
 	bad := Evidence{Kind: "x", Points: 30, Cap: 4}
 	for range 5 {
