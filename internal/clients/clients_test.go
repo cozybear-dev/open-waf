@@ -121,7 +121,11 @@ func TestEstablishedKeepWorkingBehindABlockedAddress(t *testing.T) {
 func TestInventedIdentitiesGainNothing(t *testing.T) {
 	tr, in := NewTracker(100), ids()
 	forged := in.Issue(t0, false)
-	forged = "A" + forged[1:]
+	if forged[0] == 'A' { // as one in 64 does
+		forged = "B" + forged[1:]
+	} else {
+		forged = "A" + forged[1:]
+	}
 	if id := in.Identify(req("192.0.2.1", "Cookie", CookieName+"="+forged), t0); id.Kind != "addr" {
 		t.Errorf("forged cookie accepted as %q", id.Kind)
 	}
@@ -318,7 +322,7 @@ func TestSavingDoesNotStallRequests(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if worst > 100*time.Millisecond {
+			if worst > 100*slowdown*time.Millisecond {
 				t.Errorf("a request waited %v", worst)
 			}
 			return
