@@ -230,3 +230,9 @@ Usually there is nothing to do. `ow status` shows how far it is: in the first da
 openwaf needs no outside service. Of what visitors type it stores only the shape, such as "a number of 3 digits", and a scrambled fingerprint.
 
 [More detail](docs/details.md): all commands, how it learns, what it stores, test results and limits.
+
+## Licence
+
+[Apache 2.0](LICENSE). You may use, change and share openwaf, also in commercial products, as long as you keep the licence and the copyright notices with it. There is no warranty.
+
+Copyright 2026 cozybear-dev
