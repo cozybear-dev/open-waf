@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs Go in Docker, keeping downloads and builds cached between runs.
 # Uses a local Go instead when OPENWAF_LOCAL_GO=1. It takes at most 3 GB of memory
-# and 4 processor cores, and lets other work go first; OPENWAF_GO_MEMORY and
+# and 4 processor cores, and other containers go first; OPENWAF_GO_MEMORY and
 # OPENWAF_GO_CPUS change that.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"

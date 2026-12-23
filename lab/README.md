@@ -19,6 +19,8 @@ Or one part at a time:
 | `scripts/lab report` | The results as Markdown |
 | `scripts/lab down` | Removes the apps |
 
+All five apps at once take several GB of memory. For one at a time: `scripts/lab up gitea`, `scripts/lab apps -only gitea -out /lab/results/latest/apps`, `scripts/lab tools all gitea` and `scripts/lab down`. `scripts/lab all` works that way.
+
 Results and downloads go to `~/.cache/openwaf-lab`. If the traffic part is stopped, it goes on with the next site later. Remove `results/latest` to start over.
 
 ## What happens
@@ -44,6 +46,6 @@ Results and downloads go to `~/.cache/openwaf-lab`. If the traffic part is stopp
 
 ## Safety
 
-The apps and tools share a Docker network without a way out, and no port is open on your machine. The tools only know the lab's own addresses. Everything has a limit on processors and memory, and other work on the machine goes first; `OPENWAF_LAB_CPUS=8` allows more.
+The apps and tools share a Docker network without a way out, and no port is open on your machine. The tools only know the lab's own addresses. Everything has a limit on processors and memory, and other containers go first; `OPENWAF_LAB_CPUS=8` allows more.
 
 Images are pinned by digest, downloads by checksum and tools by version. `lab/make-data.py` made the texts and shows how.

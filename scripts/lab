@@ -6,6 +6,7 @@ base="${XDG_CACHE_HOME:-$HOME/.cache}"
 cache="$base/openwaf-lab" gocache="$base/openwaf-go"
 golang="golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0"
 cpus="${OPENWAF_LAB_CPUS:-3}" memory="${OPENWAF_LAB_MEMORY:-2g}"
+results="${OPENWAF_LAB_RESULTS:-latest}" # the folder for what the tools find
 mkdir -p "$cache/traffic" "$cache/data" "$gocache/mod" "$gocache/build"
 
 # Runs Go, without a way to the outside.
@@ -48,13 +49,18 @@ SUMS
 
 address() { docker inspect -f '{{(index .NetworkSettings.Networks "openwaf-lab_lab").IPAddress}}' "$1"; }
 
-# attack <tool> <straight|openwaf>: the same addresses lead to the app or to
+# attack <tool> <straight|openwaf> [app]: the same addresses lead to the app or to
 # openwaf's own container, which has the rules it learned from the visitors.
 attack() {
-  local tool="$1" via="$2" out="$cache/results/latest/tools" hosts=() app host port wafs=()
+  local tool="$1" via="$2" one="${3:-}" out="$cache/results/$results/tools" hosts=() app host port wafs=() target="${OPENWAF_LAB_TARGET:-}"
+  if [[ -n "$one" && -z "$target" ]]; then # sqlmap's targets are pages, and go by the app's full name
+    target="$one"
+    [[ "$tool" != sqlmap ]] || case "$one" in juice-shop) target="Juice Shop" ;; dvwa) target=DVWA ;; esac
+  fi
   mkdir -p "$out"
-  docker compose -f "$root/lab/compose.yaml" up -d --wait >/dev/null 2>&1 # some apps don't survive every tool
+  docker compose -f "$root/lab/compose.yaml" up -d --wait $one >/dev/null 2>&1 # some apps don't survive every tool
   while read -r app host port; do
+    [[ -z "$one" || "$app" == "$one" ]] || continue
     if [[ "$via" == straight ]]; then
       hosts+=(--add-host "$host:$(address "openwaf-lab-$app-1")")
       continue
@@ -75,9 +81,9 @@ juice-shop shop.example 3000
 dvwa dvwa.example 80
 APPS
   sleep 5 # for openwaf to see which bait the app doesn't have
-  [[ -n "${OPENWAF_LAB_TARGET:-}" ]] || rm -f "$out/$tool-$via.json" "$out/$tool-$via.log"
+  [[ -n "$target" ]] || rm -f "$out/$tool-$via.json" "$out/$tool-$via.log"
   local failed=0
-  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 3 --cpu-shares 128 --memory 2500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json" "${OPENWAF_LAB_TARGET:-}" || failed=1
+  docker run --rm --network openwaf-lab_lab "${hosts[@]}" --cpus 3 --cpu-shares 128 --memory 2500m -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/out" openwaf-lab-tools "$tool" "$via" "/out/$tool-$via.json" "$target" || failed=1
   if (( ${#wafs[@]} )); then docker rm -f "${wafs[@]}" >/dev/null; fi
   return $failed
 }
@@ -97,23 +103,29 @@ case "${1:-}" in
   seeds) # the shop of internal/sim with other visitors each time
     mkdir -p "$cache/results/latest"
     OPENWAF_SEEDS="${2:-40}" golang test ./internal/sim -run ManySeeds -v -timeout 2h -count 1 | tee /dev/stderr | sed -n 's/.*RESULT //p' > "$cache/results/latest/seeds.jsonl" ;;
-  up) docker compose -f "$root/lab/compose.yaml" up -d --wait ;;
+  up) docker compose -f "$root/lab/compose.yaml" up -d --wait ${2:-} ;;
   down) docker compose -f "$root/lab/compose.yaml" down -v ;;
   look) shift; network=openwaf-lab_lab lab look "$@" ;;
   apps) shift; fetch; network=openwaf-lab_lab lab apps -data /lab/data "$@" /lab/traffic ;;
   tools) # after "apps", which leaves behind what openwaf learned
     fetch_tools; docker build -q -t openwaf-lab-waf "$root" >/dev/null
-    for tool in ${2:-sqlmap nuclei zap}; do attack "$tool" straight; attack "$tool" openwaf; done ;;
+    tools="${2:-all}"; [[ "$tools" != all ]] || case "${3:-}" in # not every tool has something to do on every app
+      wordpress) tools="nuclei zap" ;; mediawiki|gitea) tools=nuclei ;; *) tools="sqlmap nuclei zap" ;;
+    esac
+    for tool in $tools; do attack "$tool" straight "${3:-}"; attack "$tool" openwaf "${3:-}"; done ;;
   all)
     mkdir -p "$cache/results/latest"; git -C "$root" log -1 --format=%h > "$cache/results/latest/version"
     fetch; "$0" texts; "$0" seeds; "$0" traffic -sites 100 -out /lab/results/latest/traffic
-    "$0" up; "$0" apps -out /lab/results/latest/apps; "$0" tools
-    "$0" report > "$root/docs/test-results.md"; "$0" down ;;
+    rm -rf "$cache/results/latest/tools"
+    for app in wordpress mediawiki gitea juice-shop dvwa; do # one at a time, or it takes a lot of memory
+      "$0" up "$app"; "$0" apps -only "$app" -out /lab/results/latest/apps; "$0" tools all "$app"; "$0" down
+    done
+    "$0" report > "$root/docs/test-results.md" ;;
   report)
     echo "# Test results"; echo
     echo "Written by \`scripts/lab report\` with version $(cat "$cache/results/${2:-latest}/version" 2>/dev/null || echo unknown). [lab/README.md](../lab/README.md) says how it is measured, how to repeat it, and what it doesn't show."; echo
     lab report "/lab/results/${2:-latest}" ;;
-  *) sed -n '2,3p' "$0"; echo "Usage: scripts/lab all | fetch | texts | traffic [flags] | seeds [n] | up | apps [flags] | tools [tool] | report [folder] | look <app> | down"; exit 2 ;;
+  *) sed -n '2,3p' "$0"; echo "Usage: scripts/lab all | fetch | texts | traffic [flags] | seeds [n] | up [app] | apps [flags] | tools [tool|all] [app] | report [folder] | look <app> | down"; exit 2 ;;
 esac
 }
 main "$@"; exit

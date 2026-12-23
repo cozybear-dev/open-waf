@@ -3,6 +3,7 @@
 name: openwaf-lab
 
 # Data is kept in memory: it is thrown away anyway, and that spares the disk.
+# The shares only make room for other containers, and the limits for the rest.
 x-limits: &limits
   networks: [lab]
   restart: "no"
