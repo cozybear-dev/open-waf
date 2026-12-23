@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,15 +105,18 @@ func TestWhereASignInLeads(t *testing.T) {
 	for name, x := range map[string]struct {
 		good, bad string // "" for where they came from
 		referer   string
-		most      int
+		most      int // where the answer says nothing it could be an office, so they take turns
 	}{
 		"home without a slash":        {"https://example.com", "/login", "", 12},
-		"back with a state":           {"/account", "/login?state=af0ifjsldkj", "", 14},
-		"back with a code":            {"/account", "/login?code=5", "", 14},
-		"back to a made-up place":     {"/account", "", "http://example.com/", 14},
-		"back to another website":     {"/account", "", "https://evil.example/a", 14},
+		"back with a state":           {"/account", "/login?state=af0ifjsldkj", "", 60},
+		"back with a code":            {"/account", "/login?code=5", "", 60},
+		"back to a made-up place":     {"/account", "", "http://example.com/", 60},
+		"back in another spelling":    {"/account", "", "http://example.com/x/../a", 60},
+		"back to nowhere":             {"/account", "", "http://example.com/%zz", 60},
+		"back to no address":          {"/account", "", "a:b", 60},
+		"back to another website":     {"/account", "", "https://evil.example/a", 60},
 		"back to the sign-in page":    {"/account", "", "http://example.com/login", 12},
-		"the page they're on, always": {"", "", "http://example.com/news", 14},
+		"the page they're on, always": {"", "", "http://example.com/news", 60},
 	} {
 		app := func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "GET" {
@@ -158,12 +163,12 @@ func TestWhereASignInLeads(t *testing.T) {
 		}
 		if n := guesses(c, func(n int) int {
 			return do(p, "POST", "/login", attacker, fmt.Sprintf("user=victim%d&password=guess", n), "Content-Type", formType, "Referer", x.referer).Code
-		}); n > x.most+20 { // those are the ones that could be an office
+		}); n > x.most {
 			t.Errorf("%s: %d of 300 accounts", name, n)
 		}
 		if n := guesses(c, func(n int) int {
 			return do(p, "POST", "/login", "198.51.100.200", fmt.Sprintf("user=boss&password=guess%d", n), "Content-Type", formType, "Referer", x.referer).Code
-		}); n > x.most+4 {
+		}); n > 18 {
 			t.Errorf("%s: %d of 300 passwords", name, n)
 		}
 	}
@@ -453,5 +458,184 @@ func TestRoomOfPrograms(t *testing.T) {
 	}
 	if got > 30 {
 		t.Errorf("the limit is paused: %d orders", got)
+	}
+}
+
+// Offices where one in three mistypes. Whatever the form and the app look like,
+// nobody there is ever blocked, and hardly anyone has to wait.
+func TestOffices(t *testing.T) {
+	t.Parallel()
+	type office struct {
+		at, extra, referer string
+		good, bad          string // where the app sends them; "" is a page, and "-" where they came from
+		json               bool
+		foreign            []string
+	}
+	for name, x := range map[string]office{
+		"plain":                  {at: "/login", referer: "http://example.com/login", good: "/account", bad: "/login"},
+		"a hidden action":        {at: "/login", extra: "&action=login", referer: "http://example.com/login", good: "/account", bad: "/login"},
+		"an unusual action":      {at: "/login", extra: "&do=check-user", referer: "http://example.com/login", good: "/account", bad: "/login"},
+		"a tenant":               {at: "/login?tenant=acme", referer: "http://example.com/login?tenant=acme", good: "/account", bad: "/login?tenant=acme"},
+		"a box on the home page": {at: "/login", referer: "http://example.com/", good: "-", bad: "/login?error=1"},
+		"the same without error": {at: "/login", referer: "http://example.com/", good: "-", bad: "-"},
+		"a page that asks":       {at: "/login", referer: "http://example.com/news", good: "-", bad: ""},
+		"a form elsewhere":       {at: "/login", referer: "https://front.example/", good: "-", bad: "-", foreign: []string{"Origin", "https://front.example", "Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"}},
+		"json":                   {at: "/api/login", json: true},
+	} {
+		for _, jars := range []bool{true, false} {
+			for _, down := range []bool{false, true} { // whether the sign-in breaks after a while
+				broken := false
+				p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/html")
+					if r.Method == "GET" {
+						return
+					}
+					body, _ := io.ReadAll(r.Body)
+					ok := strings.Contains(string(body), "right") && !broken
+					if x.json {
+						if !ok {
+							w.WriteHeader(http.StatusUnauthorized)
+						}
+						return
+					}
+					to := x.bad
+					if ok {
+						to = x.good
+					}
+					switch to {
+					case "":
+						io.WriteString(w, loginPage)
+						return
+					case "-":
+						to = r.Header.Get("Referer")
+					}
+					w.Header().Set("Location", to)
+					w.WriteHeader(http.StatusFound)
+				}, quiet)
+				blocked, waits := 0, 0
+				send := func(addr, jar, user, pass string) {
+					body, kind := "user="+user+"&password="+pass+x.extra, formType
+					if x.json {
+						body, kind = fmt.Sprintf(`{"user":%q,"password":%q}`, user, pass), "application/json"
+					}
+					hdr := append([]string{"Content-Type", kind}, x.foreign...)
+					if x.referer != "" {
+						hdr = append(hdr, "Referer", x.referer)
+					}
+					if jar != "" {
+						hdr = append(hdr, "Cookie", jar)
+					}
+					switch do(p, "POST", x.at, addr, body, hdr...).Code {
+					case 403:
+						blocked++
+					case 429:
+						waits++
+					}
+				}
+				for range 3 { // the page is in use
+					send("198.51.100.77", "", "somebody", "right")
+					c.advance(2 * time.Minute)
+				}
+				var all []string
+				for n := range 60 {
+					jar := ""
+					if jars {
+						jar = cookies(p, visitor)
+						do(p, "GET", "/", visitor, "", "Cookie", jar)
+					}
+					all = append(all, jar)
+					if n%3 == 0 {
+						send(visitor, jar, fmt.Sprint("person", n), "typo")
+					}
+					send(visitor, jar, fmt.Sprint("person", n), "right")
+					c.advance(20 * time.Second)
+				}
+				if blocked > 0 || waits > 0 {
+					t.Errorf("%s, cookies %t: %d blocked, %d had to wait", name, jars, blocked, waits)
+				}
+				if !down {
+					continue
+				}
+				if broken = true; x.good == "-" && x.bad == "-" {
+					continue // nobody could tell
+				}
+				for n := range 60 {
+					send(visitor, all[n], fmt.Sprint("person", n), "right")
+					c.advance(15 * time.Second)
+				}
+				if blocked > 0 {
+					t.Errorf("%s, cookies %t, sign-in is down: %d blocked", name, jars, blocked)
+				}
+			}
+		}
+	}
+}
+
+// More ways to make it look as if a sign-in worked, or to hide that it didn't.
+func TestAnswersThatHide(t *testing.T) {
+	t.Parallel()
+	page := []byte("<!DOCTYPE html><html><body><p>Wrong password, please try again</p>" + loginPage)
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.PostFormValue("password") == "right" {
+			http.Redirect(w, r, "/account", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(string(page)))
+	}, quiet)
+	for range 2 {
+		do(p, "POST", "/login", "198.51.100.77", "user=somebody&password=right", "Content-Type", formType)
+		c.advance(2 * time.Minute)
+	}
+	if n := guesses(c, func(n int) int {
+		return do(p, "POST", "/login", attacker, fmt.Sprintf("user=victim%d&password=x", n), "Content-Type", formType, "Range", "bytes=0-19").Code
+	}); n > 14 {
+		t.Errorf("a part of the page: %d of 300", n)
+	}
+	// Hanging up before the answer.
+	n := 0
+	for i := range 300 {
+		ctx, stop := context.WithCancel(context.Background())
+		stop()
+		r := httptest.NewRequest("POST", "/login", strings.NewReader(fmt.Sprint("user=boss&password=x", i))).WithContext(ctx)
+		r.Header.Set("Content-Type", formType)
+		r.RemoteAddr = "198.51.100.201:1"
+		w := httptest.NewRecorder()
+		if p.ServeHTTP(w, r); w.Code != 429 && w.Code != 403 {
+			n++
+		}
+		c.advance(time.Second)
+	}
+	if n > 20 {
+		t.Errorf("hanging up: %d of 300", n)
+	}
+}
+
+// With cookies of a dozen people, one account is still not up for grabs.
+func TestManyGuessesAtOnce(t *testing.T) {
+	t.Parallel()
+	var reached atomic.Int64
+	hold := make(chan struct{})
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if strings.Contains(r.URL.Path, "login") && r.PostFormValue("user") == "boss" {
+			reached.Add(1)
+			<-hold
+		}
+		signInApp(w, r)
+	}, quiet)
+	inUse(p, c, "/login")
+	for range 12 {
+		do(p, "GET", "/", attacker, "", "Cookie", cookies(p, attacker))
+	}
+	var all sync.WaitGroup
+	for n := range 200 {
+		all.Go(func() { login(p, "/login", attacker, "boss", fmt.Sprint("guess", n)) })
+	}
+	time.Sleep(500 * time.Millisecond)
+	close(hold)
+	all.Wait()
+	if n := reached.Load(); n > 41 {
+		t.Errorf("%d of 200 guesses at the same moment", n)
 	}
 }

@@ -143,7 +143,7 @@ func TestSamePasswordAgain(t *testing.T) {
 func TestOneAccountFromEverywhere(t *testing.T) {
 	b := newBench()
 	b.signIn("home", "ann", true, true)
-	b.signIn("phone", "ann", true, false)
+	b.signIn("phone", "ann", true, false, "hers")
 	through := 0
 	for n := range 600 { // ten a second, each from another address
 		if why, _ := b.signIn(fmt.Sprint("bot", n), "ann", false, false); why == "" {
@@ -158,7 +158,7 @@ func TestOneAccountFromEverywhere(t *testing.T) {
 		who     string
 		regular bool
 	}{{"home", true}, {"phone", false}} { // she has been there before
-		if why, _ := b.signIn(x.who, "ann", true, x.regular); why != "" {
+		if why, _ := b.signIn(x.who, "ann", true, x.regular, "hers"); why != "" {
 			t.Errorf("%s: %s", x.who, why)
 		}
 	}
@@ -247,7 +247,7 @@ func TestBusyDayIsNoAttack(t *testing.T) {
 func TestSignInIsBroken(t *testing.T) {
 	b := newBench()
 	regular := func(n int, works bool) {
-		b.signIn(fmt.Sprintf("home%d", n%30), fmt.Sprint("regular", n%30), works, true)
+		b.signIn(fmt.Sprintf("home%d", n%30), fmt.Sprint("regular", n%30), works, true, "the same as always")
 	}
 	for n := range 30 {
 		regular(n, true)
@@ -292,15 +292,30 @@ func TestAttackersCantPretendItIsBroken(t *testing.T) {
 	if through > 20 {
 		t.Errorf("%d of 60 got through", through)
 	}
+	// Not even with friends who all have a clean record, on a quiet night.
+	b, through = newBench(), 0
+	for n := range 60 {
+		for i := range 5 {
+			b.signIn(fmt.Sprint("friend", i), fmt.Sprint("victim", i, n), false, true)
+		}
+		x := Try{Who: "evil", Addr: "evil", Net: "n_evil", Known: true, Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}
+		if b.Ask(x, b.now) == "" && b.Done(x, Denied, b.now) {
+			through++
+		}
+		b.wait(time.Second)
+	}
+	if through < 6 {
+		t.Errorf("charged %d times", through)
+	}
 	// Strangers aren't excused, even when it does look broken.
 	b = newBench()
 	for n := range 3 {
-		b.signIn(fmt.Sprint("net", n), fmt.Sprint("own", n), true, true)
+		b.signIn(fmt.Sprint("net", n), fmt.Sprint("own", n), true, true, "x")
 	}
 	b.wait(30 * time.Minute)
 	caught := 0
 	for n := range 20 {
-		b.signIn(fmt.Sprint("net", n%3), fmt.Sprint("own", n%3), false, true)
+		b.signIn(fmt.Sprint("net", n%3), fmt.Sprint("own", n%3), false, true, "x")
 		if _, s := b.signIn("evil", fmt.Sprint("victim", n), false, false); s {
 			caught++
 		}
@@ -872,6 +887,7 @@ func TestWholeClassIsWrong(t *testing.T) {
 // After a restart nobody remembers who signed in before.
 func TestOutageRightAfterARestart(t *testing.T) {
 	b := newBench()
+	b.began = t0.Unix()
 	for n := range 60 {
 		b.signIn(fmt.Sprint("home", n%5), fmt.Sprint("regular", n%5), false, true)
 		x := Try{Who: "office", Addr: "office", Net: "n", Known: true, Names: mail(uint64(n + 1)), Password: uint64(n + 1), Page: "POST /login"}
@@ -951,12 +967,17 @@ func TestWholeSchoolAtOnce(t *testing.T) {
 // Typing mistakes of long ago must not take the place of those that show an outage.
 func TestOldMistakesMakeRoom(t *testing.T) {
 	b := newBench()
-	for n := range 150 {
-		b.signIn(fmt.Sprint("home", n), fmt.Sprint("regular", n), false, true)
+	for _, works := range []bool{true, false} { // everyone, and an hour later an outage
+		for n := range 150 {
+			b.signIn(fmt.Sprint("home", n), fmt.Sprint("regular", n), works, true, "x")
+		}
+	}
+	for n := range 5 {
+		b.signIn(fmt.Sprint("office", n), fmt.Sprint("ann", n), true, true, "x")
 	}
 	b.wait(time.Hour)
 	for n := range 5 {
-		b.signIn(fmt.Sprint("office", n), fmt.Sprint("ann", n), false, true)
+		b.signIn(fmt.Sprint("office", n), fmt.Sprint("ann", n), false, true, "x")
 	}
 	if !b.pages["POST /login"].broken(b.now.Unix(), b.now) {
 		t.Error("an outage goes unnoticed")

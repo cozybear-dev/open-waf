@@ -109,7 +109,7 @@ func (p *Proxy) attempts(ref string, r *http.Request, in *request.Parsed) (out [
 		}
 	}
 	page := method(r.Method) + " " + pageOf(in.Others[0])
-	try := limits.Try{Page: page, Named: reSignIn.MatchString(path.Base(page)), Names: names, Password: number(append([]string{"password"}, passwords...)...), Once: number("unread", ref), Branch: branch(in)}
+	try := limits.Try{Page: page, Named: reSignIn.MatchString(path.Base(page)), Names: names, Password: number(append([]string{"password"}, passwords...)...), Once: number("unread", ref), Aside: aside(in)}
 	if slices.ContainsFunc(in.Ambiguities, func(odd string) bool { return slices.Contains(hiding, odd) }) {
 		if try.Partly = len(passwords) > 0; !try.Partly && r.Method != http.MethodGet && p.logins.Known(page) {
 			// Most likely an upload. If the app says that a password is wrong,
@@ -131,33 +131,24 @@ func (p *Proxy) attempts(ref string, r *http.Request, in *request.Parsed) (out [
 var hiding = []string{"too_many_fields", "encoded_body", "oversize", "unread_body", "unread_stream", "bad_multipart", "bad_json", "dup_type"}
 
 var (
-	// Fields that tell a page what to do.
-	reDoes = regexp.MustCompile(`^(action|act|do|op|cmd|command|task|mode|func|function|step|form|formid|event|operation|view|option|controller|method)$`)
-	// Those that don't, but say where to go next or in which language.
-	reNext = regexp.MustCompile(`(?i)return|redirect|next|from|back|goto|ur[li]|ref|dest|continue|target|lang|locale`)
-	// What tells one from the other: a name, and not a number or an address.
+	// Fields that tell a page what to do, and what they say when it is signing in.
+	reDoes  = regexp.MustCompile(`^(action|act|do|op|cmd|command|task|mode|func|function|step|form|formid|event|operation|view|option|controller|method|title|page|route|register|signup|reset|lost|forgot)$`)
+	reEnter = regexp.MustCompile(`(?i)log|sign.?(in|on)|auth|session|enter|anmeld|connexion|acced|entrar|iniciar|submit|^(true|yes|on|ok|go|post|next|user|web|default)$`)
+	// What tells the page something: a name, and not a number or an address.
 	reChoice = regexp.MustCompile(`^[A-Za-z][\w:.\- ]{0,40}$`)
+	reNewOne = regexp.MustCompile(`^(register|signup|reset|lost|forgot)`)
 )
 
-// branch is a number for what a page is asked to do, or 0 if it isn't told.
-// WordPress, for example, has one address for signing in and for sending a new
+// aside reports whether a page may have been asked for something else than to
+// sign in. WordPress, for example, has one address for that and for sending a new
 // password.
-func branch(in *request.Parsed) uint64 {
-	var does []string
-	for _, f := range in.Fields {
-		if f.Loc != "query" && ((f.Loc != "form" && f.Loc != "json") || !reDoes.MatchString(f.Loose)) {
-			continue
+func aside(in *request.Parsed) bool {
+	return slices.ContainsFunc(in.Fields, func(f request.Field) bool {
+		if (f.Loc != "query" && f.Loc != "form" && f.Loc != "json") || !reDoes.MatchString(f.Loose) {
+			return false
 		}
-		if reChoice.MatchString(f.Value) && !reNext.MatchString(f.Loose) && !reTracking.MatchString(f.Loose) && !slices.Contains(noItems, f.Loose) &&
-			!features.IsToken(f.Value) && !features.PasswordName(f.Name) && features.AccountName(f.Name, f.Value) == 0 && len(does) < 16 {
-			does = append(does, f.Loc+" "+f.Loose+"="+strings.ToLower(f.Value))
-		}
-	}
-	if does == nil {
-		return 0
-	}
-	slices.Sort(does)
-	return number(does...)
+		return f.Value != "" && reNewOne.MatchString(f.Loose) || reChoice.MatchString(f.Value) && !reEnter.MatchString(f.Value)
+	})
 }
 
 // placesIn finds the addresses in what someone sent. An app may lead them there.
@@ -165,12 +156,15 @@ func placesIn(in *request.Parsed) (out []string) {
 	for _, f := range in.Fields {
 		if len(out) < 8 && len(f.Value) < 2000 && (strings.HasPrefix(f.Value, "/") || strings.Contains(f.Value, "://")) {
 			if u, err := url.Parse(f.Value); err == nil {
-				out = append(out, u.Path)
+				out = append(out, tidy(u.Path))
 			}
 		}
 	}
 	return out
 }
+
+// tidy writes an address in one way, as there are many for the same one.
+func tidy(at string) string { return path.Clean("/" + strings.ToLower(at)) }
 
 // foreign reports whether another website may have sent a request. Its visitors
 // can't be blamed for that, so it is counted apart, but it can't be a way around
@@ -263,17 +257,18 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 		case !p.asking.has(here): // it may not even look at the password
 			how = limits.Unknown
 		}
+		
 		p.judge1(c, s, how)
 		return true
 	})
 	if len(c.signIns) == 0 {
 		return
 	}
-	to, err := (&url.URL{Scheme: "http", Host: res.Request.Host, Path: res.Request.URL.Path}).Parse(res.Header.Get("Location"))
-	if err != nil || res.Header.Get("Location") == "" {
+	location := res.Header.Get("Location")
+	to, err := (&url.URL{Scheme: "http", Host: res.Request.Host, Path: here}).Parse(location)
+	if err != nil || location == "" {
 		to = &url.URL{}
-	}
-	if to.Host != "" && to.Path == "" {
+	} else if to.Path == "" {
 		to.Path = "/"
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
@@ -287,31 +282,30 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 		p.judged(c, limits.Denied)
 	case known:
 		p.judged(c, limits.Worked)
-	case status >= 300 && to.Path == "":
-		p.judged(c, limits.Unknown)
+	case status == http.StatusPartialContent, status >= 300 && to.Path == "":
+		p.judged(c, limits.Unsure)
 	case status >= 300:
-		ref, err := url.Parse(res.Request.Header.Get("Referer"))
-		cameFrom := err == nil && ref.Host != "" && bare(ref.Host) == bare(to.Host) && strings.Trim(ref.Path, "/") == strings.Trim(to.Path, "/")
-		denied := limits.Denied
-		if cameFrom || slices.Contains(c.places, to.Path) {
-			denied = limits.SentBack
-		}
-		back, ticket := reSignIn.MatchString(path.Base(to.Path)), reTicket.MatchString(to.RawQuery)
+		from := res.Request.Header.Get("Referer")
+		ref, err := url.Parse(from)
+		cameFrom := from != "" && (from == location || err != nil || bare(ref.Host) == bare(to.Host) && tidy(ref.Path) == tidy(to.Path))
+		signInPage, ticket := reSignIn.MatchString(path.Base(to.Path)), reTicket.MatchString(to.RawQuery)
 		away := !p.hosts.same(to.Host, res.Request.Host)
+		back := limits.SentOff
+		if cameFrom || from == "" || slices.Contains(c.places, tidy(to.Path)) {
+			back = limits.SentBack
+		}
 		switch {
 		case reError.MatchString(to.RawQuery):
-			p.judged(c, denied)
-		case cameFrom && (away || !back) && to.Path != res.Request.URL.Path: // many apps do that when it fails, and some when it works
-			p.judged(c, limits.Unsure)
-		case away && (!back || ticket): // on to where they came from
+			p.judged(c, back)
+		case cameFrom && (away || !signInPage) && to.Path != here: // many apps do that when it fails, and some when it works
+			p.judged(c, limits.CameBack)
+		case away && (!signInPage || ticket): // on to where they came from
 			p.judged(c, limits.Worked)
-		case away:
-			p.judged(c, limits.Unknown)
-		case back && ticket:
+		case away, signInPage && ticket:
 			p.judged(c, limits.Unsure)
-		case back:
-			p.judged(c, denied)
-		case to.Path == res.Request.URL.Path: // a form that is on every page, perhaps
+		case signInPage:
+			p.judged(c, back)
+		case to.Path == here: // a form that is on every page, perhaps
 			p.judged(c, limits.SamePage)
 		default:
 			p.judged(c, limits.Worked)

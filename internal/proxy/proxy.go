@@ -276,7 +276,12 @@ type refusal struct {
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := &call{now: p.now(), began: time.Now()}
 	defer p.release(c)
-	defer p.judged(c, limits.Unknown) // unless the app's answer has said more
+	defer func() { // unless the app's answer has said more
+		if r.Context().Err() != nil {
+			p.judged(c, limits.Unsure) // they didn't wait for it
+		}
+		p.judged(c, limits.Unknown)
+	}()
 	body := pace(w, r, p.bodyIdle)
 	no, err := p.safely(c, r)
 	body.lift()
@@ -572,7 +577,9 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 		}
 	}
 	if c != nil && slices.ContainsFunc(c.signIns, func(s signIn) bool { return !s.basic }) {
-		pr.Out.Header.Del("Accept-Encoding") // the page that comes back says how it went
+		for _, h := range []string{"Accept-Encoding", "Range", "If-Range"} { // the page that comes back says how it went
+			pr.Out.Header.Del(h)
+		}
 	}
 	if c != nil && (c.bait != "" || p.isRobots(pr.In)) {
 		// The answer will be compared, so it has to come plain and whole.
