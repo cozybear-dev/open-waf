@@ -151,6 +151,8 @@ func TestFieldsThatLookLikeFiles(t *testing.T) {
 		"without quotes, a tab": {"name=%s\tx", true},
 		"Werkzeug, odd names":   {`name="%s"; filename=(x)`, true},
 		"Rack, a slash":         {`name="%s"; filename=/x`, true},
+		"PHP, one quote":        {`name="%s"; filename*=x'; filename="1"`, true},
+		"PHP, three quotes":     {`name="%s"; filename*=utf-8''a'b; filename="1"`, true},
 	} {
 		p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
@@ -184,7 +186,7 @@ func TestFieldsThatLookLikeFiles(t *testing.T) {
 	p, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }, quiet)
 	numbersOnly(t, p, policy.Block)
 	for _, disp := range []string{`name=photo; filename=a.jpg; filename*=utf-8''a.jpg`, `name=photo; filename="=?utf-8?B?w6kuanBn?="; filename*=utf-8''%C3%A9.jpg`, `name="photo"; filename="IMG (1).jpg"; filename*=utf-8''IMG%20(1).jpg`,
-		`name="photo"; filename="IMG (1).jpg"`, `name="photo"; filename=""`, `name="photo"; filename="C:\\a\\b.jpg"`, `name="photo"; filename="it's.jpg"`} {
+		`name="photo"; filename="IMG (1).jpg"`, `name="photo"; filename=""`, `name="photo"; filename="C:\\a\\b.jpg"`, `name="photo"; filename="it's.jpg"`, `name="photo"; filename="it's.jpg"; filename*=utf-8''it's.jpg`} {
 		body := "--x\r\nContent-Disposition: form-data; " + disp + "\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8 <'x'; \r\n--x\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n12\r\n--x--\r\n"
 		if w := do(p, "POST", "/comments", visitor, body, "Content-Type", "multipart/form-data; boundary=x"); w.Code != 200 {
 			t.Errorf("%s: %d", disp, w.Code)

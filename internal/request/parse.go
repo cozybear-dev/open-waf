@@ -520,8 +520,9 @@ func disposition(h http.Header) (name, file string, isFile, field, clear bool) {
 }
 
 // rePlainFile is what browsers and most programs send for a file, which every app
-// reads the same way.
-var rePlainFile = regexp.MustCompile(`^\s*[Ff]orm-[Dd]ata(\s*;\s*((name|filename|size)=("([^"\\]|\\[^"])*"|[\w!#$%&*+.^|~-]+)|filename\*=[^\s;",\\]+))+\s*;?\s*$`)
+// reads the same way. To PHP a single quote opens a text as well, so one of those
+// can only come after everything else.
+var rePlainFile = regexp.MustCompile(`^\s*[Ff]orm-[Dd]ata(\s*;\s*((name|filename|size)=("([^"\\]|\\[^"])*"|[\w!#$%&*+.^|~-]+)|filename\*=[^\s;"',\\]*'[^\s;"',\\]*'[^\s;"',\\]+))+(\s*;\s*filename\*=[^\s;",\\]+)?\s*;?\s*$`)
 
 // bodyType reads a Content-Type header as generously as most apps do. Rejecting
 // an odd one here would only hide the body from the checks.

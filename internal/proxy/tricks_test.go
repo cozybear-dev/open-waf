@@ -1265,7 +1265,7 @@ func TestLikeMoodle(t *testing.T) {
 	send := func(addr, user, pass string, hdr ...string) int {
 		return do(p, "POST", at, addr, "username="+user+"&password="+pass, append(hdr, "Content-Type", formType, "Referer", "http://example.com"+at)...).Code
 	}
-	for range 2 {
+	for range 3 {
 		for _, home := range homes {
 			send(home, "pupil at "+home, "right")
 		}
@@ -1315,5 +1315,106 @@ func TestPageOfTheirCompany(t *testing.T) {
 			t.Errorf("colleague %d: %d", n, code)
 		}
 		c.advance(20 * time.Second)
+	}
+}
+
+// A school where the form has a field for the pupil that openwaf doesn't know, and
+// the app doesn't clearly show who is in.
+func TestPupilsWithANumber(t *testing.T) {
+	t.Parallel()
+	for name, x := range map[string]struct{ at, to string }{
+		"like Moodle":         {"/login/index.php", ""},
+		"a page of their own": {"/login", "/people/"},
+	} {
+		p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			if r.Method == "GET" {
+				return
+			}
+			to := x.at
+			if x.to != "" {
+				to = x.to + r.PostFormValue("leerlingnummer")
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
+		}, quiet)
+		send := func(addr, who, pass string, hdr ...string) int {
+			return do(p, "POST", x.at, addr, "leerlingnummer="+who+"&password="+pass, append(hdr, "Content-Type", formType, "Referer", "http://example.com"+x.at)...).Code
+		}
+		for range 3 {
+			for i, home := range homes {
+				send(home, fmt.Sprint("ann", string(rune('a'+i))), "right"+home)
+			}
+			c.advance(2 * time.Minute)
+		}
+		for n := range 100 {
+			jar := cookies(p, visitor)
+			do(p, "GET", x.at, visitor, "", "Cookie", jar)
+			if code := send(visitor, "pupil"+strings.Repeat("x", n%20), fmt.Sprint("secret", n), "Cookie", jar); code != 303 {
+				t.Fatalf("%s: pupil %d: %d", name, n, code)
+			}
+			c.advance(3 * time.Second)
+		}
+		if n := guesses(c, func(n int) int { return send(attacker, "boss", fmt.Sprint("x", n)) }); n > 60 {
+			t.Errorf("%s: %d of 300 passwords", name, n)
+		}
+	}
+}
+
+// A made-up name in front of the real one can't pass for the page of a visitor.
+func TestNameThatIsAPage(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		users := r.PostForm["user"]
+		if r.PostFormValue("password") == "right" {
+			http.Redirect(w, r, "/"+users[len(users)-1], http.StatusFound)
+		} else {
+			http.Redirect(w, r, "/start", http.StatusFound)
+		}
+	}, quiet)
+	for range 2 {
+		for i, home := range homes {
+			do(p, "POST", "/login", home, fmt.Sprintf("user=person-%c&password=right", 'a'+i), "Content-Type", formType)
+		}
+		c.advance(2 * time.Minute)
+	}
+	if n := guesses(c, func(n int) int {
+		return do(p, "POST", "/login", attacker, fmt.Sprintf("user=start&user=victim%d&password=x", n), "Content-Type", formType).Code
+	}); n > 60 {
+		t.Errorf("%d of 300 guesses", n)
+	}
+}
+
+// A page for adding users or making vouchers doesn't become one for signing in
+// when someone sends the same twice.
+func TestSentTwiceElsewhere(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		to := "/vouchers"
+		if r.URL.Path == "/signup" {
+			if to = "/welcome"; r.PostFormValue("city") == "" {
+				to = "/signup"
+			}
+		}
+		http.Redirect(w, r, to, http.StatusFound)
+	}, quiet)
+	send := func(at, addr, form string) int {
+		return do(p, "POST", at, addr, form, "Content-Type", formType, "Referer", "http://example.com"+at).Code
+	}
+	for _, more := range []string{"", "&city=Rome"} { // the second time without the mistake
+		for _, home := range homes {
+			send("/vouchers", home, "user=guest&password=code")
+			send("/signup", home, "email=ann@example.com&password=mine"+more)
+		}
+		c.advance(2 * time.Minute)
+	}
+	for n := range 60 {
+		if code := send("/vouchers", visitor, fmt.Sprint("user=guest&password=code", n)); code != 302 {
+			t.Fatalf("voucher %d: %d", n, code)
+		}
+		if code := send("/signup", visitor, fmt.Sprintf("email=teacher@example.com&password=pupil%d&city=Rome", n)); code != 302 {
+			t.Fatalf("sign-up %d: %d", n, code)
+		}
+		c.advance(3 * time.Second)
 	}
 }

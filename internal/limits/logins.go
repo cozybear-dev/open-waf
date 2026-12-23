@@ -95,7 +95,7 @@ type Part struct {
 func (t *Try) place() string {
 	var out []string
 	for _, x := range t.To {
-		if slices.Contains(t.accounts, x.Value) {
+		if !t.Twice && slices.Contains(t.accounts, x.Value) { // or a made-up name in front could stand for any page
 			x.Shape = "{own}"
 		}
 		out = append(out, x.Shape)
@@ -128,6 +128,7 @@ type try struct {
 	maybe    bool   // it failed, but that isn't certain, or it may have worked earlier today
 	idle     bool   // the page wasn't known as one where people sign in
 	to       uint32 // where it led, if that says nothing
+	times    uint8  // that it led there, at least a minute apart, while the page wasn't known
 }
 
 func (x *try) shares(accounts []uint64) bool {
@@ -393,10 +394,16 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 		}
 	}
 	if how == Unsure && !p.known {
-		x := v.try(t.secret) // signing up works once, and signing in again and again
-		again := x != nil && x.idle && at-x.at >= 60
+		x := v.try(t.secret)                                        // signing up works once, and signing in again and again
+		again := x != nil && x.idle && at-x.at >= 60 && x.to == led // and not to the form first, and then on
+		if again {
+			x.at = at
+			x.times++
+		}
 		if again && slices.Contains(t.Follows, "referer") { // or it may just say that something is missing
-			p.twice = p.twice.with(t.Net, witnesses)
+			if x.times >= 2 {
+				p.twice = p.twice.with(t.Net, witnesses)
+			}
 			again = p.twice.enough()
 		}
 		if p.known = t.Named || again; !p.known {
@@ -779,7 +786,7 @@ func (v *visitor) landed(secret uint64) bool {
 func (v *visitor) mustBeWrong(t Try, at int64) bool {
 	n := 0
 	for i := range v.tries {
-		if x := &v.tries[i]; x.secret != t.secret && at-x.at < seconds(hour) && !x.idle && (slices.Equal(x.accounts, t.accounts) || t.Twice && x.shares(t.accounts)) {
+		if x := &v.tries[i]; x.secret != t.secret && at-x.at < seconds(hour) && !x.idle && len(t.accounts) > 0 && (slices.Equal(x.accounts, t.accounts) || t.Twice && x.shares(t.accounts)) {
 			n++
 		}
 	}
@@ -811,7 +818,14 @@ func (v *visitor) tally(at int64) map[uint32]*tally {
 	}
 	for i := range v.tries {
 		x := &v.tries[i]
-		if len(x.accounts) == 0 || at-x.at >= seconds(hour) || x.idle {
+		if at-x.at >= seconds(hour) || x.idle {
+			continue
+		}
+		if len(x.accounts) == 0 { // a field that we don't know names the account
+			if !x.failed() {
+				c := on(x.on)
+				c.unsure = append(c.unsure, []uint64{x.secret})
+			}
 			continue
 		}
 		if c := on(x.on); x.failed() && !x.maybe {
