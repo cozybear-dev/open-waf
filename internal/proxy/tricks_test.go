@@ -1250,3 +1250,70 @@ func TestMadeUpFieldsDontStopTheLearning(t *testing.T) {
 		c.advance(3 * time.Second)
 	}
 }
+
+// Moodle sends everyone back to the sign-in page, whether they are in or not, and
+// its address has no telling name.
+func TestLikeMoodle(t *testing.T) {
+	t.Parallel()
+	const at = "/login/index.php"
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.Method == "POST" {
+			http.Redirect(w, r, at, http.StatusSeeOther)
+		}
+	}, quiet)
+	send := func(addr, user, pass string, hdr ...string) int {
+		return do(p, "POST", at, addr, "username="+user+"&password="+pass, append(hdr, "Content-Type", formType, "Referer", "http://example.com"+at)...).Code
+	}
+	for range 2 {
+		for _, home := range homes {
+			send(home, "pupil at "+home, "right")
+		}
+		c.advance(2 * time.Minute)
+	}
+	for n := range 100 { // a school in the morning
+		jar := cookies(p, visitor)
+		do(p, "GET", at, visitor, "", "Cookie", jar)
+		for _, pass := range []string{"typo", "right"}[min(n%3, 1):] {
+			if code := send(visitor, fmt.Sprint("pupil", n), pass, "Cookie", jar); code != 303 {
+				t.Fatalf("pupil %d: %d", n, code)
+			}
+		}
+		c.advance(3 * time.Second)
+	}
+	if n := guesses(c, func(n int) int { return send(attacker, fmt.Sprint("victim", n), "x") }); n > 60 {
+		t.Errorf("%d of 300 accounts", n)
+	}
+	if n := guesses(c, func(n int) int { return send("198.51.100.200", "boss", fmt.Sprint("x", n)) }); n > 20 {
+		t.Errorf("%d of 300 passwords", n)
+	}
+	if n := guesses(c, func(n int) int {
+		return do(p, "POST", at, "198.51.100.201", fmt.Sprintf("username=random%d&username=chief&password=x%d", n, n), "Content-Type", formType, "Referer", "http://example.com"+at).Code
+	}); n > 20 {
+		t.Errorf("%d of 300 passwords, with a name in front", n)
+	}
+}
+
+// Everyone at a company signs in to the page of that company, with a field that
+// openwaf doesn't know.
+func TestPageOfTheirCompany(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/"+r.PostFormValue("account"), http.StatusFound)
+	}, quiet)
+	send := func(addr, company, who string) int {
+		return do(p, "POST", "/login", addr, fmt.Sprintf("account=%s&employee=%s&password=secret-%s", company, who, who), "Content-Type", formType, "Referer", "http://example.com/login").Code
+	}
+	for range 2 {
+		for i, home := range homes {
+			send(home, fmt.Sprint("firm-", string(rune('a'+i))), "somebody")
+		}
+		c.advance(2 * time.Minute)
+	}
+	for n := range 25 {
+		if code := send(visitor, "acme", fmt.Sprint("colleague", n)); code != 302 {
+			t.Errorf("colleague %d: %d", n, code)
+		}
+		c.advance(20 * time.Second)
+	}
+}

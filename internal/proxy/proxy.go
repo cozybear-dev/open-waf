@@ -468,7 +468,7 @@ func (p *Proxy) runAside(c *call, r *http.Request, in *request.Parsed, stage int
 func values(in []request.Field, described []events.Field) []policy.Value {
 	out := make([]policy.Value, len(in))
 	for i, f := range described {
-		out[i] = policy.Value{Loc: f.Loc, Name: f.Name, F: f.Features, Loose: in[i].Loose}
+		out[i] = policy.Value{Loc: f.Loc, Name: f.Name, F: f.Features, Loose: in[i].Loose, Bare: in[i].Bare}
 	}
 	return out
 }

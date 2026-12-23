@@ -469,7 +469,7 @@ func TestBackToTheSamePage(t *testing.T) {
 	try := func(who string, n int, how Outcome) {
 		x := Try{Who: who, Addr: who, Net: who, Names: mail(uint64(n + 1)), Password: code(fmt.Sprint(n, how)), Page: "POST /my-account"}
 		if how == Sent {
-			x.To, x.Follows = "/my-account", []string{"here"}
+			x.To, x.Follows = []Part{{Shape: "/my-account"}}, []string{"here"}
 		} else {
 			x.Leaves = []string{"here"}
 		}
@@ -1030,5 +1030,26 @@ func TestOutageBeforeAnyoneIsIn(t *testing.T) {
 			}
 			b.wait(15 * time.Second)
 		}
+	}
+}
+
+// Attempts on pages where nobody signs in don't make openwaf forget real ones.
+func TestAttemptsElsewhereHideNothing(t *testing.T) {
+	b := newBench()
+	through := 0
+	for n := range 100 {
+		for i := range 40 {
+			x := Try{Who: "a", Addr: "a", Net: "n_a", Names: mail(uint64(1000*n + i + 1)), Password: uint64(i + 1), Page: "POST /about", To: []Part{{Shape: "about"}}}
+			if b.Ask(x, b.now) == "" {
+				b.Done(x, Sent, b.now)
+			}
+		}
+		if why, _ := b.signIn("a", fmt.Sprint("victim", n), false, false); why == "" {
+			through++
+		}
+		b.wait(2 * time.Second)
+	}
+	if through > 35 {
+		t.Errorf("%d of 100 guesses", through)
 	}
 }

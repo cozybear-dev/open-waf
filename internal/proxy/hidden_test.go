@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"strings"
@@ -140,14 +141,16 @@ func TestFieldsThatLookLikeFiles(t *testing.T) {
 		disp string
 		ct   bool // the part says what is in it
 	}{
-		"PHP":                       {`name="%s"; x='; filename="1"; y='`, true},
-		"Flask":                     {`name="%s"; filename=@`, true},
-		"Rails":                     {`name="%s"; FILENAME="x"`, true},
-		"Rack":                      {`name="%s"; a; filename="x"`, true},
-		"Formidable":                {`name="%s"; filename="x"`, false},
-		"Werkzeug":                  {`name="%s"; y="\"; x="; filename=1; z="; a`, true},
-		"without quotes":            {`name=%s x`, true},
-		"and simply sent as a file": {`name="%s"; filename="x"`, true},
+		"PHP":                   {`name="%s"; x='; filename="1"; y='`, true},
+		"Flask":                 {`name="%s"; filename=@`, true},
+		"Rails":                 {`name="%s"; FILENAME="x"`, true},
+		"Rack":                  {`name="%s"; a; filename="x"`, true},
+		"Formidable":            {`name="%s"; filename="x"`, false},
+		"Werkzeug":              {`name="%s"; y="\"; x="; filename=1; z="; a`, true},
+		"without quotes":        {`name=%s x`, true},
+		"without quotes, a tab": {"name=%s\tx", true},
+		"Werkzeug, odd names":   {`name="%s"; filename=(x)`, true},
+		"Rack, a slash":         {`name="%s"; filename=/x`, true},
 	} {
 		p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
@@ -180,10 +183,51 @@ func TestFieldsThatLookLikeFiles(t *testing.T) {
 	// Real files are no reason to refuse anything.
 	p, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }, quiet)
 	numbersOnly(t, p, policy.Block)
-	for _, disp := range []string{`name="photo"; filename="IMG (1).jpg"`, `name="photo"; filename=""`, `name="photo"; filename="C:\\a\\b.jpg"`, `name="photo"; filename="it's.jpg"`} {
+	for _, disp := range []string{`name=photo; filename=a.jpg; filename*=utf-8''a.jpg`, `name=photo; filename="=?utf-8?B?w6kuanBn?="; filename*=utf-8''%C3%A9.jpg`, `name="photo"; filename="IMG (1).jpg"; filename*=utf-8''IMG%20(1).jpg`,
+		`name="photo"; filename="IMG (1).jpg"`, `name="photo"; filename=""`, `name="photo"; filename="C:\\a\\b.jpg"`, `name="photo"; filename="it's.jpg"`} {
 		body := "--x\r\nContent-Disposition: form-data; " + disp + "\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8 <'x'; \r\n--x\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n12\r\n--x--\r\n"
 		if w := do(p, "POST", "/comments", visitor, body, "Content-Type", "multipart/form-data; boundary=x"); w.Code != 200 {
 			t.Errorf("%s: %d", disp, w.Code)
+		}
+	}
+}
+
+// Programs in .NET send pictures with a header of their own. What is in them isn't text.
+func TestPicturesFromDotNet(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) })
+	pol := policy.Default()
+	pol.Version = p.policy.Current().Version + 1
+	text := &policy.Rule{Mode: policy.Score, Rev: 1, Free: true, Seen: policy.Plain, MaxLen: 50_000}
+	pol.Routes = map[string]*policy.Route{"POST /comments": {Fields: map[string]*policy.Rule{"form:file": text}}}
+	put(t, p, pol)
+	rnd := rand.New(rand.NewPCG(5, 6))
+	for n := range 10 {
+		photo := make([]byte, 20_000)
+		for i := range photo {
+			photo[i] = byte(rnd.IntN(256))
+		}
+		body := "--x\r\nContent-Disposition: form-data; name=file; filename=a.jpg; filename*=utf-8''a.jpg\r\nContent-Type: image/jpeg\r\n\r\n" + string(photo) + "\r\n--x--\r\n"
+		if w := do(p, "POST", "/comments", visitor, body, "Content-Type", "multipart/form-data; boundary=x"); w.Code != 200 {
+			t.Fatalf("picture %d: %d", n, w.Code)
+		}
+	}
+}
+
+// Someone sends a file where others send text: a picture instead of its address.
+func TestFileUnderANameForText(t *testing.T) {
+	t.Parallel()
+	p, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }, quiet)
+	pol := policy.Default()
+	pol.Version = p.policy.Current().Version + 1
+	pol.Routes = map[string]*policy.Route{"POST /comments": {Fields: map[string]*policy.Rule{
+		"form:avatar": {Mode: policy.Block, Rev: 1, Types: []features.Type{features.URL, features.Word}, Allow: policy.Plain, MaxLen: 200},
+	}}}
+	put(t, p, pol)
+	for part, want := range map[string]int{"Content-Type: image/png\r\n": 200, "": 403} { // without a type, some apps take it for text
+		body := "--x\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"me.png\"\r\n" + part + "\r\nabc\r\n--x--\r\n"
+		if w := do(p, "POST", "/comments", visitor, body, "Content-Type", "multipart/form-data; boundary=x"); w.Code != want {
+			t.Errorf("%q: %d", part, w.Code)
 		}
 	}
 }

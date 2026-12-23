@@ -32,6 +32,7 @@ type Value struct {
 	Loc, Name string
 	F         features.Features
 	Loose     string // see request.Loosen; worked out from Name if empty
+	Bare      bool   // see request.Field
 }
 
 // Place is another reading of an address, see request.Place.
@@ -454,7 +455,7 @@ func elsewhere(n *node, own *compiled, v Value) (m Mismatch, lenient, found bool
 		if inside {
 			got = Verdict{Kind: "structure", Risky: got.Risky || strings.Contains(v.loose(), "$")}
 		}
-		if v.Loc == "filename" && !strings.Contains(r.key, "|filename:") { // a file where text belongs: some apps read it as such
+		if v.Loc == "filename" && v.Bare && !strings.Contains(r.key, "|filename:") { // a file where text belongs: some apps read it as such
 			got = Verdict{Kind: "structure", Risky: true}
 		}
 		if got.Kind == "" {

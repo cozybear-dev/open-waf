@@ -102,14 +102,15 @@ func (p *Proxy) attempts(ref string, r *http.Request, in *request.Parsed) (out [
 		last[f.Loose] = n
 	}
 	var names []limits.Name
+	twice := false
 	for _, field := range order {
 		names = append(names, first[field])
 		if last[field] != first[field] {
-			names = append(names, last[field])
+			names, twice = append(names, last[field]), true
 		}
 	}
 	page := method(r.Method) + " " + pageOf(in.Others[0])
-	try := limits.Try{Page: page, Named: reSignIn.MatchString(path.Base(page)), Names: names, Password: number(append([]string{"password"}, passwords...)...), Once: number("unread", ref), Aside: aside(in)}
+	try := limits.Try{Page: page, Named: reSignIn.MatchString(path.Base(page)), Names: names, Password: number(append([]string{"password"}, passwords...)...), Once: number("unread", ref), Aside: aside(in), Twice: twice}
 	asFile := slices.ContainsFunc(in.Fields, func(f request.Field) bool { return f.Loc == "file" && features.PasswordName(f.Name) }) // to some apps it isn't one
 	if asFile || slices.ContainsFunc(in.Ambiguities, func(odd string) bool { return slices.Contains(hiding, odd) }) {
 		if try.Partly = len(passwords) > 0; !try.Partly && r.Method != http.MethodGet && p.logins.Known(page) {
@@ -180,6 +181,22 @@ func placeOf(at *url.URL, link string) string {
 		return ""
 	}
 	return bare(to.Host) + tidy(to.Path)
+}
+
+// partsOf splits an address, without what only one person would have in it.
+func partsOf(to *url.URL) (out []limits.Part) {
+	at := tidy(to.Path)
+	host, shape := bare(to.Host), request.RouteShape(at)
+	raw, shapes := strings.Split(at, "/"), strings.Split(shape, "/")
+	for i, s := range shapes {
+		x := limits.Part{Shape: s}
+		if len(raw) == len(shapes) && raw[i] != "" {
+			x.Value = number("account", raw[i])
+		}
+		out = append(out, x)
+	}
+	out[0].Shape = host[:min(len(host), 100)]
+	return out
 }
 
 // tidy writes an address in one way, as there are many for the same one.
@@ -300,7 +317,7 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 	for i := range c.signIns {
 		s := &c.signIns[i]
 		at := bare(to.Host) + tidy(to.Path)
-		s.To = bare(to.Host) + request.RouteShape(tidy(to.Path))
+		s.To = partsOf(to)
 		for _, l := range leads {
 			if location != "" && (l.to == at || l.name == "referer" && (l.to == "" || from == location)) {
 				s.Follows = append(s.Follows, l.name)

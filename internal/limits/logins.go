@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -62,7 +63,8 @@ type Try struct {
 	Partly    bool   // we couldn't read all of it, so another name and password may count
 	Once      uint64 // a number that no other attempt has
 	Aside     uint64 // what the page was told to do, if that may be something else than signing in
-	To        string // where the app sent them, if it did
+	Twice     bool   // a field came twice, with different names in it
+	To        []Part // where the app sent them, if it did
 
 	// What the request held that the app may go by: where they came from, a
 	// field that says where to go next, or the page itself.
@@ -81,6 +83,24 @@ type Name struct {
 	Field string
 	Rank  int // how likely that is; 1 is the likeliest
 	Value uint64
+}
+
+// Part is a piece of an address.
+type Part struct {
+	Shape string
+	Value uint64 // the number it would have as the name of an account
+}
+
+// place is the address that the app sent them to, with their own name left out.
+func (t *Try) place() string {
+	var out []string
+	for _, x := range t.To {
+		if slices.Contains(t.accounts, x.Value) {
+			x.Shape = "{own}"
+		}
+		out = append(out, x.Shape)
+	}
+	return strings.Join(out, "/")
 }
 
 // Outcome is what the app made of it.
@@ -183,9 +203,10 @@ type page struct {
 	fails, good, refused window
 	first, others        bucket
 
-	seen int64
-	id   uint32
-	last int64 // when someone got in
+	seen  int64
+	id    uint32
+	last  int64   // when someone got in
+	twice witness // where people came back with the same password, although it always sends them back to where they were
 
 	// How it answers. A single visitor can make a page do almost anything, so for
 	// all of this it counts in how many networks it was seen.
@@ -373,9 +394,14 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 	}
 	if how == Unsure && !p.known {
 		x := v.try(t.secret) // signing up works once, and signing in again and again
-		if p.known = t.Named || x != nil && x.idle && at-x.at >= 60 && !slices.Contains(t.Follows, "referer"); !p.known {
+		again := x != nil && x.idle && at-x.at >= 60
+		if again && slices.Contains(t.Follows, "referer") { // or it may just say that something is missing
+			p.twice = p.twice.with(t.Net, witnesses)
+			again = p.twice.enough()
+		}
+		if p.known = t.Named || again; !p.known {
 			if x == nil {
-				v.add(try{accounts: t.accounts, secret: t.secret, at: at, on: p.id, made: Unsure, idle: true})
+				v.add(try{accounts: t.accounts, secret: t.secret, at: at, on: p.id, made: Unsure, idle: true, to: led})
 			}
 			return false
 		}
@@ -434,7 +460,8 @@ func (l *Logins) Done(t Try, how Outcome, now time.Time) (stuffing bool) {
 // sent works out what it means that a page sent someone somewhere. If that is what
 // the request asked for, most apps do so after a success and some after a failure.
 func (l *Logins) sent(t Try, p *page) (Outcome, uint32) {
-	x := p.places[t.To]
+	where := t.place()
+	x := p.places[where]
 	if x == nil {
 		if p.places == nil {
 			p.places = map[string]*place{}
@@ -443,7 +470,7 @@ func (l *Logins) sent(t Try, p *page) (Outcome, uint32) {
 			evict(p.places, func(x *place) int64 { return int64(len(x.in) + len(x.back)) })
 		}
 		x = &place{id: l.number()}
-		p.places[t.To] = x
+		p.places[where] = x
 	}
 	if len(t.Follows) > 0 {
 		if !slices.ContainsFunc(t.Follows, func(what string) bool { return !p.leaves[what].enough() }) {
@@ -752,7 +779,7 @@ func (v *visitor) landed(secret uint64) bool {
 func (v *visitor) mustBeWrong(t Try, at int64) bool {
 	n := 0
 	for i := range v.tries {
-		if x := &v.tries[i]; x.secret != t.secret && at-x.at < seconds(hour) && !x.idle && slices.Equal(x.accounts, t.accounts) {
+		if x := &v.tries[i]; x.secret != t.secret && at-x.at < seconds(hour) && !x.idle && (slices.Equal(x.accounts, t.accounts) || t.Twice && x.shares(t.accounts)) {
 			n++
 		}
 	}
@@ -849,8 +876,12 @@ func (v *visitor) doubtful(people int, at int64) bool {
 }
 
 func (v *visitor) add(x try) {
-	if len(v.tries) >= maxTries {
-		v.tries = slices.Delete(v.tries, 0, 1)
+	if len(v.tries) >= maxTries { // what may not be a sign-in at all mustn't push out what is
+		i := max(0, slices.IndexFunc(v.tries, func(x try) bool { return x.idle }))
+		if x.idle && !v.tries[i].idle {
+			return
+		}
+		v.tries = slices.Delete(v.tries, i, i+1)
 	}
 	v.tries = append(v.tries, x)
 }

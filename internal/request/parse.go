@@ -37,6 +37,7 @@ type Field struct {
 	Value string // for a file, its content type
 	Size  int64  // for a file
 	Loose string // the name without the ways to write it differently, see Loosen
+	Bare  bool   // a file of which the part doesn't say what is in it, so that to some apps it isn't one
 }
 
 type Parsed struct {
@@ -477,7 +478,7 @@ func disposition(h http.Header) (name, file string, isFile, field, clear bool) {
 		case "name":
 			var more bool
 			if name = x.value; !strings.Contains(x.raw, `"`) {
-				name, _, more = strings.Cut(name, " ") // where some apps stop reading
+				name, _, more = strings.Cut(strings.ReplaceAll(name, "\t", " "), " ") // where some apps stop reading
 			}
 			clear = clear && !more
 		case "filename":
@@ -520,7 +521,7 @@ func disposition(h http.Header) (name, file string, isFile, field, clear bool) {
 
 // rePlainFile is what browsers and most programs send for a file, which every app
 // reads the same way.
-var rePlainFile = regexp.MustCompile(`^\s*[Ff]orm-[Dd]ata(\s*;\s*(name|filename|filename\*|size)=("([^"\\]|\\[^"])*"|[^\s;"',\\@]+))+\s*;?\s*$`)
+var rePlainFile = regexp.MustCompile(`^\s*[Ff]orm-[Dd]ata(\s*;\s*((name|filename|size)=("([^"\\]|\\[^"])*"|[\w!#$%&*+.^|~-]+)|filename\*=[^\s;",\\]+))+\s*;?\s*$`)
 
 // bodyType reads a Content-Type header as generously as most apps do. Rejecting
 // an odd one here would only hide the body from the checks.
@@ -727,7 +728,7 @@ func (p *Parsed) multipart(b []byte, boundary string, cut bool) {
 			n, err := io.Copy(io.Discard, part)
 			ct, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
 			if !p.add(Field{Loc: "file", Name: p.named(key), Value: ct, Size: int64(len(start)) + n}) ||
-				!p.add(Field{Loc: "filename", Name: p.named(key), Value: file, Loose: Loosen(key)}) ||
+				!p.add(Field{Loc: "filename", Name: p.named(key), Value: file, Loose: Loosen(key), Bare: part.Header.Get("Content-Type") == ""}) ||
 				len(start) > 0 && !p.add(Field{Loc: "form", Name: p.named(key), Value: string(start), Loose: Loosen(key)}) {
 				return
 			}
