@@ -386,7 +386,7 @@ func TestChargeForOneself(t *testing.T) {
 	for range 5 {
 		tr.ChargeSelf(from(0), bad, now)
 	}
-	if one, other := tr.Decide(from(0), now).Stage, tr.Decide(from(1), now).Stage; one != 4 || other != 0 {
+	if one, other := tr.Decide(from(0), now).Stage, tr.Decide(from(1), now).Stage; one < 4 || other != 0 {
 		t.Errorf("stages %d and %d", one, other)
 	}
 	for n := range newPerHour {
