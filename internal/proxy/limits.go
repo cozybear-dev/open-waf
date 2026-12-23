@@ -110,7 +110,8 @@ func (p *Proxy) attempts(ref string, r *http.Request, in *request.Parsed) (out [
 	}
 	page := method(r.Method) + " " + pageOf(in.Others[0])
 	try := limits.Try{Page: page, Named: reSignIn.MatchString(path.Base(page)), Names: names, Password: number(append([]string{"password"}, passwords...)...), Once: number("unread", ref), Aside: aside(in)}
-	if slices.ContainsFunc(in.Ambiguities, func(odd string) bool { return slices.Contains(hiding, odd) }) {
+	asFile := slices.ContainsFunc(in.Fields, func(f request.Field) bool { return f.Loc == "file" && features.PasswordName(f.Name) }) // to some apps it isn't one
+	if asFile || slices.ContainsFunc(in.Ambiguities, func(odd string) bool { return slices.Contains(hiding, odd) }) {
 		if try.Partly = len(passwords) > 0; !try.Partly && r.Method != http.MethodGet && p.logins.Known(page) {
 			// Most likely an upload. If the app says that a password is wrong,
 			// it was a sign-in, and it counts.
@@ -298,9 +299,10 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 	}
 	for i := range c.signIns {
 		s := &c.signIns[i]
-		s.To = bare(to.Host) + tidy(to.Path)
+		at := bare(to.Host) + tidy(to.Path)
+		s.To = bare(to.Host) + request.RouteShape(tidy(to.Path))
 		for _, l := range leads {
-			if location != "" && (l.to == s.To || l.name == "referer" && (l.to == "" || from == location)) {
+			if location != "" && (l.to == at || l.name == "referer" && (l.to == "" || from == location)) {
 				s.Follows = append(s.Follows, l.name)
 			} else {
 				s.Leaves = append(s.Leaves, l.name)
@@ -310,8 +312,10 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	failed, known := p.cfg.LoginFailed(res.StatusCode, to.Path)
 	switch status := res.StatusCode; {
-	case slices.Contains([]int{400, 401, 403, 422}, status):
+	case status == http.StatusUnauthorized:
 		p.judged(c, limits.Denied)
+	case slices.Contains([]int{400, 403, 422}, status):
+		p.judged(c, limits.Refused)
 	case status >= 400:
 		p.judged(c, limits.Unknown)
 	case known && failed:

@@ -1090,3 +1090,163 @@ func TestClassesThatCantSignIn(t *testing.T) {
 		c.advance(20 * time.Second)
 	}
 }
+
+// Colleagues share a customer number, and everyone gets a page of their own.
+func TestPagesOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	for name, to := range map[string]string{"a number": "/customers/4711", "a name": "/acme", "one for each": "/people/%d"} {
+		p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			if r.Method == "GET" {
+				return
+			}
+			at := to
+			if strings.Contains(at, "%") {
+				at = fmt.Sprintf(at, len(r.PostFormValue("login"))*1000+int(r.ContentLength))
+			}
+			if r.PostFormValue("password") == "wrong" {
+				at = "/login"
+			}
+			http.Redirect(w, r, at, http.StatusFound)
+		}, quiet)
+		send := func(addr, customer, user, pass string) int {
+			return do(p, "POST", "/login", addr, fmt.Sprintf("customer_number=%s&login=%s&password=%s", customer, user, pass), "Content-Type", formType, "Referer", "http://example.com/login").Code
+		}
+		for range 2 {
+			for i, home := range homes {
+				send(home, fmt.Sprint("90", i), "somebody", "secret")
+			}
+			c.advance(2 * time.Minute)
+		}
+		for n := range 25 {
+			if code := send(visitor, "4711", fmt.Sprint("colleague", n), fmt.Sprint("secret", n)); code != 302 {
+				t.Errorf("%s: colleague %d gets %d", name, n, code)
+			}
+			if n%5 == 0 {
+				send(homes[0], "900", "somebody", "secret")
+			}
+			c.advance(20 * time.Second)
+		}
+	}
+}
+
+// Rails 8 sends people back after a wrong password, and says 422 when a form has
+// become too old. That isn't what a wrong password looks like.
+func TestFormsThatAreTooOld(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.PostFormValue("token") == "old":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		case r.PostFormValue("password") == "right":
+			http.Redirect(w, r, "/", http.StatusFound)
+		default:
+			http.Redirect(w, r, "/session/new", http.StatusFound)
+		}
+	}, quiet)
+	send := func(addr, user, pass, more string) int {
+		return do(p, "POST", "/session", addr, "email_address="+user+"&password="+pass+more, "Content-Type", formType, "Referer", "http://example.com/session/new").Code
+	}
+	for range 3 {
+		for _, home := range homes {
+			send(home, home, "right", "&token=old")
+			send(home, home, "typo", "")
+			send(home, home, "right", "")
+		}
+		c.advance(2 * time.Minute)
+	}
+	if n := guesses(c, func(n int) int { return send(attacker, fmt.Sprint("victim", n), "x", "") }); n > 60 {
+		t.Errorf("%d of 300 accounts", n)
+	}
+	if n := guesses(c, func(n int) int { return send("198.51.100.200", "boss", fmt.Sprint("x", n), "") }); n > 20 {
+		t.Errorf("%d of 300 passwords", n)
+	}
+}
+
+// Without a referer it takes what people do next to see that they aren't in.
+func TestMistakesWithoutAReferer(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.PostFormValue("password") == "right" {
+			http.Redirect(w, r, "/dashboard", http.StatusFound)
+		} else {
+			http.Redirect(w, r, "/", http.StatusFound)
+		}
+	}, quiet)
+	for range 3 {
+		for _, home := range append(homes, "198.51.103.77", "198.51.104.77") {
+			login(p, "/login", home, home, "typo")
+			c.advance(8 * time.Second)
+			login(p, "/login", home, home, "right")
+		}
+		c.advance(5 * time.Minute)
+	}
+	if n := guesses(c, func(n int) int { code, _ := login(p, "/login", attacker, fmt.Sprint("victim", n), "x"); return code }); n > 60 {
+		t.Errorf("%d of 300 accounts", n)
+	}
+}
+
+// Pages that take a name and a password for something else than signing in.
+func TestPasswordsForSomethingElse(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, fmt.Sprint("/users/", len(r.FormValue("user"))+int(r.ContentLength)), http.StatusFound)
+	}, quiet)
+	jar := regular(p, c, visitor)
+	for _, home := range homes {
+		do(p, "POST", "/signup", home, "email="+home+"&password=x", "Content-Type", formType)
+	}
+	for n := range 100 {
+		for name, x := range map[string]struct {
+			at, form string
+			hdr      []string
+		}{
+			"a teacher signs up pupils": {"/signup", fmt.Sprintf("email=teacher@example.com&password=pupil%d", n%30), nil},
+			"vouchers for a guest":      {"/vouchers", fmt.Sprintf("user=guest&password=code%d", n), nil},
+			"a colleague adds users":    {"/users/new", fmt.Sprintf("user=new%d&password=start%d", n, n), []string{"Cookie", jar}},
+		} {
+			if name == "a teacher signs up pupils" && n >= 30 {
+				continue
+			}
+			if code := do(p, "POST", x.at, visitor, x.form, append(x.hdr, "Content-Type", formType)...).Code; code != 302 {
+				t.Fatalf("%s, %d: %d", name, n, code)
+			}
+		}
+		c.advance(3 * time.Second)
+	}
+}
+
+// Made-up fields right after a restart don't keep openwaf from learning.
+func TestMadeUpFieldsDontStopTheLearning(t *testing.T) {
+	t.Parallel()
+	p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		to := r.PostFormValue("next")
+		if r.PostFormValue("password") != "right" {
+			to = "/login"
+		}
+		http.Redirect(w, r, to, http.StatusFound)
+	}, quiet)
+	junk := ""
+	for n := range 60 {
+		junk += fmt.Sprintf("&f%d=/x%d", n, n)
+	}
+	for range 8 {
+		do(p, "POST", "/login", attacker, "user=a&password=b"+junk, "Content-Type", formType)
+		junk = strings.ReplaceAll(junk, "&f", "&g")
+	}
+	inUse(p, c, "/login")
+	for range 2 {
+		for _, home := range homes {
+			for _, pass := range []string{"typo", "right"} {
+				do(p, "POST", "/login", home, "user="+home+"&password="+pass+"&next=/news", "Content-Type", formType)
+			}
+		}
+		c.advance(2 * time.Minute)
+	}
+	for n := range 60 {
+		if code := do(p, "POST", "/login", visitor, fmt.Sprintf("user=person%d&password=right&next=/news", n), "Content-Type", formType).Code; code != 302 {
+			t.Fatalf("person %d: %d", n, code)
+		}
+		c.advance(3 * time.Second)
+	}
+}

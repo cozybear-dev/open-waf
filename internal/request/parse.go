@@ -475,7 +475,11 @@ func disposition(h http.Header) (name, file string, isFile, field, clear bool) {
 		seen[x.key] = x.key == "name" || x.key == "filename" || x.key == "filename*"
 		switch x.key {
 		case "name":
-			name = x.value
+			var more bool
+			if name = x.value; !strings.Contains(x.raw, `"`) {
+				name, _, more = strings.Cut(name, " ") // where some apps stop reading
+			}
+			clear = clear && !more
 		case "filename":
 			file, isFile = x.value, true
 			plain = x.direct
@@ -511,8 +515,12 @@ func disposition(h http.Header) (name, file string, isFile, field, clear bool) {
 			}
 		}
 	}
-	return name, file, isFile, !clear || !plain || file == "", clear
+	return name, file, isFile, !clear || !plain || file == "" || !rePlainFile.MatchString(line), clear
 }
+
+// rePlainFile is what browsers and most programs send for a file, which every app
+// reads the same way.
+var rePlainFile = regexp.MustCompile(`^\s*[Ff]orm-[Dd]ata(\s*;\s*(name|filename|filename\*|size)=("([^"\\]|\\[^"])*"|[^\s;"',\\@]+))+\s*;?\s*$`)
 
 // bodyType reads a Content-Type header as generously as most apps do. Rejecting
 // an odd one here would only hide the body from the checks.

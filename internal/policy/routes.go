@@ -388,6 +388,9 @@ func (p *Policy) Check(method, shape string, fields []Value, flags []string, oth
 				continue
 			}
 		}
+		if v.Loc == "filename" && c != nil && c.known[key] {
+			continue
+		}
 		// The same field sent another way is held to the same rule, since many
 		// apps read it from wherever it turns up and however it is written.
 		if m, lenient, found := elsewhere(n.node, c, v); found {
@@ -450,6 +453,9 @@ func elsewhere(n *node, own *compiled, v Value) (m Mismatch, lenient, found bool
 		got := r.rule.Check(v.F)
 		if inside {
 			got = Verdict{Kind: "structure", Risky: got.Risky || strings.Contains(v.loose(), "$")}
+		}
+		if v.Loc == "filename" && !strings.Contains(r.key, "|filename:") { // a file where text belongs: some apps read it as such
+			got = Verdict{Kind: "structure", Risky: true}
 		}
 		if got.Kind == "" {
 			return Mismatch{}, false, true

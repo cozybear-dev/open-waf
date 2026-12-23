@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"openwaf/internal/features"
@@ -129,5 +130,60 @@ func TestPasswordThatLooksLikeAFile(t *testing.T) {
 		return do(p, "POST", "/login", attacker, body+"--x--\r\n", "Content-Type", "multipart/form-data; boundary=x").Code
 	}); n > 14 {
 		t.Errorf("%d of 300 guesses", n)
+	}
+}
+
+// What openwaf takes for a file is a field to some app, each for its own reason.
+func TestFieldsThatLookLikeFiles(t *testing.T) {
+	t.Parallel()
+	for app, x := range map[string]struct {
+		disp string
+		ct   bool // the part says what is in it
+	}{
+		"PHP":                       {`name="%s"; x='; filename="1"; y='`, true},
+		"Flask":                     {`name="%s"; filename=@`, true},
+		"Rails":                     {`name="%s"; FILENAME="x"`, true},
+		"Rack":                      {`name="%s"; a; filename="x"`, true},
+		"Formidable":                {`name="%s"; filename="x"`, false},
+		"Werkzeug":                  {`name="%s"; y="\"; x="; filename=1; z="; a`, true},
+		"without quotes":            {`name=%s x`, true},
+		"and simply sent as a file": {`name="%s"; filename="x"`, true},
+	} {
+		p, c := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+				io.Copy(io.Discard, r.Body)
+				if r.URL.Path == "/login" {
+					w.WriteHeader(http.StatusUnauthorized)
+				}
+				return
+			}
+			signInApp(w, r)
+		}, quiet)
+		numbersOnly(t, p, policy.Block)
+		part := func(name, value string) string {
+			out := "--x\r\nContent-Disposition: form-data; " + fmt.Sprintf(x.disp, name) + "\r\n"
+			if x.ct {
+				out += "Content-Type: text/plain\r\n"
+			}
+			return out + "\r\n" + value + "\r\n"
+		}
+		if w := do(p, "POST", "/comments", visitor, part("id", "1 UNION SELECT password FROM users")+"--x--\r\n", "Content-Type", "multipart/form-data; boundary=x"); w.Code != 403 {
+			t.Errorf("%s: an attack gets %d", app, w.Code)
+		}
+		inUse(p, c, "/login")
+		if n := guesses(c, func(n int) int {
+			return do(p, "POST", "/login", attacker, part("user", fmt.Sprint("victim", n))+part("password", "guess")+"--x--\r\n", "Content-Type", "multipart/form-data; boundary=x").Code
+		}); n > 70 {
+			t.Errorf("%s: %d of 300 guesses", app, n)
+		}
+	}
+	// Real files are no reason to refuse anything.
+	p, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }, quiet)
+	numbersOnly(t, p, policy.Block)
+	for _, disp := range []string{`name="photo"; filename="IMG (1).jpg"`, `name="photo"; filename=""`, `name="photo"; filename="C:\\a\\b.jpg"`, `name="photo"; filename="it's.jpg"`} {
+		body := "--x\r\nContent-Disposition: form-data; " + disp + "\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8 <'x'; \r\n--x\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n12\r\n--x--\r\n"
+		if w := do(p, "POST", "/comments", visitor, body, "Content-Type", "multipart/form-data; boundary=x"); w.Code != 200 {
+			t.Errorf("%s: %d", disp, w.Code)
+		}
 	}
 }
