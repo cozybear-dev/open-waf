@@ -639,3 +639,88 @@ func TestManyGuessesAtOnce(t *testing.T) {
 		t.Errorf("%d of 200 guesses at the same moment", n)
 	}
 }
+
+// A hundred made-up pages between the orders don't hide how many those are.
+func TestOrdersBetweenMadeUpPages(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, shopWithOrders)
+	got, junk := 0, 0
+	for n := range 3000 {
+		if n%15 == 0 && n > 0 {
+			for range 110 {
+				junk++
+				do(p, "GET", fmt.Sprintf("/x%c%c%c/1", 'a'+junk%26, 'a'+junk/26%26, 'a'+junk/676%26), attacker, "", "Cookie", cookies(p, attacker))
+			}
+		}
+		if do(p, "GET", fmt.Sprint("/orders/", n+n/9+1), attacker, "", "Cookie", cookies(p, attacker)).Code == 200 {
+			got++
+		}
+		c.advance(time.Second)
+	}
+	if got > 1600 { // a hundred people make room for that many, twice within fifty minutes
+		t.Errorf("%d orders", got)
+	}
+}
+
+// An app of which the pages are on another domain, and which has a lot of them.
+func TestManyPagesForEveryone(t *testing.T) {
+	t.Parallel()
+	p, c := limited(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+		shopWithOrders(w, r)
+		if strings.HasPrefix(r.URL.Path, "/page-") {
+			w.Header().Set("Content-Type", "text/html")
+		}
+	})
+	for n := range 250 {
+		do(p, "GET", fmt.Sprintf("/product?x=%d", n), attacker, "", acrossSites...)
+		p.settle()
+	}
+	do(p, "GET", "/orders/1", visitor, "", acrossSites...)
+	p.settle()
+	got := 0
+	for n := range 100 {
+		if do(p, "GET", fmt.Sprint("/orders/", n*10+1), visitor, "", acrossSites...).Code == 200 {
+			got++
+		}
+		c.advance(time.Second)
+	}
+	if got < 100 {
+		t.Errorf("%d of 100 orders", got)
+	}
+}
+
+// A partner's program asks for ninety orders while the app is down for a moment.
+func TestProgramDuringAShortOutage(t *testing.T) {
+	t.Parallel()
+	down := false
+	p, c := limited(t, func(w http.ResponseWriter, r *http.Request) {
+		if down {
+			http.NotFound(w, r)
+			return
+		}
+		shopWithOrders(w, r)
+	})
+	const token = "Bearer partner"
+	for range 30 {
+		do(p, "GET", "/", visitor, "", "Authorization", token)
+	}
+	c.advance(26 * time.Hour)
+	order := 0
+	next := func() int {
+		order++
+		return do(p, "GET", fmt.Sprint("/orders/", order*10+1), visitor, "", "Authorization", token).Code
+	}
+	down = true
+	for range 90 {
+		next()
+		c.advance(time.Second)
+	}
+	down = false
+	for n := range 30 {
+		if code := next(); code != 200 {
+			t.Fatalf("order %d after that: %d", n, code)
+		}
+		c.advance(time.Minute)
+	}
+}

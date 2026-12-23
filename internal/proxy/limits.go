@@ -257,7 +257,7 @@ func (p *Proxy) signedIn(c *call, res *http.Response) {
 		case !p.asking.has(here): // it may not even look at the password
 			how = limits.Unknown
 		}
-		
+
 		p.judge1(c, s, how)
 		return true
 	})
@@ -439,7 +439,10 @@ func (p *Proxy) missesTooMuch(c *call, r *http.Request) bool {
 	who, on := o.who, policy.Missing
 	who.Alone = l.Own[who.Key] > 0
 	if o.page != "" {
-		on = missingOn(o.page)
+		who.Misses, on = true, o.page
+		if who.Regular { // a program that asks for everything while the app is down for a moment
+			l.Max *= limits.Paused
+		}
 		if !p.items.Look(o.who, o.limit, o.item, c.now).New {
 			return false
 		}
@@ -451,8 +454,6 @@ func (p *Proxy) missesTooMuch(c *call, r *http.Request) bool {
 	c.ev.Items = append(c.ev.Items, tally(who, policy.Missing, n))
 	return true
 }
-
-func missingOn(page string) string { return "\x00missing " + page }
 
 func tally(v limits.Visitor, page string, n limits.Count) events.Items {
 	switch {
@@ -588,6 +589,10 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 	}
 	switch {
 	case shown:
+		if missed := o.who; !o.foreign { // it is there after all
+			missed.Misses = true
+			p.items.Drop(missed, o.page, o.item, c.now)
+		}
 		n := p.items.Look(who, o.limit, o.item, c.now)
 		c.ev.Items = append(c.ev.Items, tally(who, o.limit, n))
 		if o.limit != o.page { // for the page to get a limit of its own one day
@@ -604,7 +609,9 @@ func (p *Proxy) opened(c *call, res *http.Response) (hold bool) {
 		n := p.items.Add(who, policy.Missing, o.item, c.now)
 		c.ev.Items = append(c.ev.Items, tally(who, policy.Missing, n))
 		if o.page != "" && status != 401 { // a program whose token ran out isn't looking for anything
-			p.items.Add(who, missingOn(o.page), o.item, c.now)
+			missed := o.who
+			missed.Misses = true
+			p.items.Add(missed, o.page, o.item, c.now)
 		}
 		if _, ok := c.pol.Items[policy.Missing]; ok {
 			p.tooMany(c, policy.Missing, n, true, res.Request)
@@ -768,7 +775,7 @@ type partners struct {
 	sync.Mutex
 	known map[string]bool // let in by name
 	free  map[string]bool // pages that let in every website, so that says nothing
-	tried map[string]bool // of which website, on which page
+	tried map[string]bool // being found out: of which website, on which page
 }
 
 func (s *partners) has(origin string) bool {
@@ -797,9 +804,10 @@ func (s *partners) letsAll(page string) {
 	if s.free == nil {
 		s.free = map[string]bool{}
 	}
-	if len(s.free) < 1000 {
-		s.free[page] = true
+	if len(s.free) >= 1000 {
+		clear(s.free) // the ones that matter are soon back
 	}
+	s.free[page] = true
 }
 
 // welcome notes a website that the app lets in by name. It first makes sure that
@@ -832,8 +840,9 @@ func (p *Proxy) welcome(c *call, res *http.Response) {
 		return
 	}
 	at, host, page := *res.Request.URL, res.Request.Host, c.at
-	forget := func() { s.Lock(); delete(s.tried, try); s.Unlock() }
+	done := func() { s.Lock(); delete(s.tried, try); s.Unlock() }
 	if !p.lookUp(func() {
+		defer done()
 		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		// The same address has to let in this one and not a made-up one, or we
@@ -842,7 +851,6 @@ func (p *Proxy) welcome(c *call, res *http.Response) {
 		any, err2 := p.decoys.Welcomes(ctx, host, at, decoy.NoSuchWebsite())
 		switch {
 		case err != nil || err2 != nil || (!this && !any):
-			forget()
 		case any:
 			s.letsAll(page)
 		default:
@@ -851,7 +859,7 @@ func (p *Proxy) welcome(c *call, res *http.Response) {
 			s.Unlock()
 		}
 	}) {
-		forget()
+		done()
 	}
 }
 

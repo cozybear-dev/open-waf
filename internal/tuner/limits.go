@@ -5,7 +5,9 @@ import (
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,14 +64,15 @@ func equal(a, b policy.Items) bool { return a.Max == b.Max && maps.Equal(a.Own, 
 // too, and then it is the copy before that.
 func (t *Tuner) editedLimits() {
 	ours := t.policy.Items
-	for v := t.policy.Version; v > max(0, t.policy.Version-10_000); v-- {
-		if _, err := os.Stat(t.historyPath(v)); err != nil {
-			continue
+	last := 0
+	files, _ := os.ReadDir(filepath.Dir(t.historyPath(0)))
+	for _, f := range files {
+		if v, err := strconv.Atoi(strings.TrimSuffix(f.Name(), ".json")); err == nil && v <= t.policy.Version {
+			last = max(last, v)
 		}
-		if s := policy.NewStore(t.historyPath(v)); s.Reload() == nil {
-			ours = s.Current().Items
-		}
-		break
+	}
+	if s := policy.NewStore(t.historyPath(last)); last > 0 && s.Reload() == nil {
+		ours = s.Current().Items
 	}
 	for page := range ours {
 		if _, ok := t.policy.Items[page]; !ok {

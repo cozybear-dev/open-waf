@@ -266,7 +266,7 @@ func TestPagesThatFewPeopleUse(t *testing.T) {
 
 // What the operator writes in the policy file stays.
 func TestLimitSetByHand(t *testing.T) {
-	for _, raise := range []int{0, 1, 40} { // the version, which some people do too
+	for _, raise := range []int{0, 1, 20_261_223} { // the version, which some people do too
 		t.Run(fmt.Sprint("version raised by ", raise), func(t *testing.T) {
 			s := newSite(t)
 			s.orderDays(6, 60, nil)

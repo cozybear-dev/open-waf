@@ -46,22 +46,30 @@ type Visitor struct {
 	Regular, Cookie bool
 	Token           bool // that is what they have, and not a cookie
 	Alone           bool // has room of their own, and takes none from the others at the address
+	Misses          bool // count what wasn't there, which mustn't push out what was
 }
 
 // group is where a visitor is counted together with others.
 func (v Visitor) group() string {
 	if v.Regular {
-		return "r|" + v.Addr
+		return v.apart() + "r|" + v.Addr
 	}
-	return v.Addr
+	return v.apart() + v.Addr
 }
 
 // self is where a visitor is counted alone.
 func (v Visitor) self() string {
 	if v.Cookie {
-		return v.Key
+		return v.apart() + v.Key
 	}
-	return "1|" + v.Key
+	return v.apart() + "1|" + v.Key
+}
+
+func (v Visitor) apart() string {
+	if v.Misses {
+		return "m|"
+	}
+	return ""
 }
 
 // Count is how many different items a visitor has opened on a page within the
@@ -149,15 +157,17 @@ func (s *Items) add(who, page string, item uint64, at int64) {
 	o := x.pages[page]
 	if o == nil {
 		if len(x.pages) >= maxItemPages {
-			oldest := ""
+			// The page of which they opened the least goes, or the one that nobody
+			// used for longest. Otherwise a hundred others would hide what they do.
+			least := ""
 			for name, o := range x.pages {
-				if oldest == "" || o.used < x.pages[oldest].used {
-					oldest = name
+				if s.roll(o, at); least == "" || o.count() < x.pages[least].count() || o.count() == x.pages[least].count() && o.used < x.pages[least].used {
+					least = name
 				}
 			}
-			old := x.pages[oldest]
-			s.units -= len(old.cur) + len(old.prev) + cost(oldest)
-			delete(x.pages, oldest)
+			old := x.pages[least]
+			s.units -= len(old.cur) + len(old.prev) + cost(least)
+			delete(x.pages, least)
 		}
 		o = &opened{at: at, cur: map[uint64]struct{}{}}
 		x.pages[page] = o
@@ -255,8 +265,9 @@ func (s *Items) look(v Visitor, page string, item uint64, now time.Time) (c Coun
 	}
 	c.All, c.New = one(v.group())
 	if v.Cookie {
-		c.Own, c.New = one(v.Key)
+		c.Own, c.New = one(v.self())
 	}
+	v.Misses = false
 	if x := s.who[v.group()]; x != nil && x.people != nil {
 		s.roll(x.people, at)
 		c.People = x.people.count()
@@ -299,7 +310,7 @@ func (s *Items) put(v Visitor, page string, item uint64, now time.Time) {
 	}
 	s.add(v.group(), page, item, at)
 	if v.Cookie {
-		s.add(v.Key, page, item, at)
+		s.add(v.self(), page, item, at)
 	}
 }
 
